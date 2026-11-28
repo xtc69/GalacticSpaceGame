@@ -1,251 +1,239 @@
 import express from "express";
+import rateLimit from "express-rate-limit";
+import { authMiddleware } from "../auth.js";
 import { executeQuery } from "../db.js";
-import { sendReportEmail, sendAllPlayersWeeklyReports, sendBatchReports } from "../services/reportService.js";
+import { sendReportEmail } from "../services/reportService.js";
+import { getSchedulerStatus } from "../services/scheduler.js";
 
 const router = express.Router();
+router.use(authMiddleware);
 
-// Middleware to check authentication (if needed)
-function authenticateToken(req, res, next) {
-  const authHeader = req.headers["authorization"];
-  const token = authHeader && authHeader.split(" ")[1];
-  if (!token) return res.status(401).json({ error: "Access token required" });
-  next();
-}
-
-// GET /api/reports/stats - Get available stats types
-router.get("/stats", async (req, res) => {
-  try {
-    res.json({
-      availableStats: [
-        { name: "player_stats", description: "General player information and levels" },
-        { name: "combat_stats", description: "Combat history and win/loss records" },
-        { name: "economy_stats", description: "Resource and credit transactions" },
-        { name: "fleet_stats", description: "Fleet composition and status" },
-        { name: "comprehensive", description: "All available stats combined" },
-      ],
-    });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
+const reportGenerationLimit = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 1,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user.sub,
+  message: { error: "A report was already requested recently" },
 });
 
-// GET /api/reports/player/:playerId/stats/:statType - Get specific player stats
+function handleDatabaseError(res, error, message) {
+  console.error(message, error);
+  return res.status(500).json({ error: "Unable to process report request" });
+}
+
+function requireOwnPlayer(req, res, playerId) {
+  if (playerId !== req.user.sub) {
+    res.status(404).json({ error: "Player not found" });
+    return false;
+  }
+  return true;
+}
+
+router.get("/stats", (_req, res) => {
+  return res.json({
+    availableStats: [
+      { name: "player_stats", description: "General player information and levels" },
+      { name: "combat_stats", description: "Combat history and win/loss records" },
+      { name: "economy_stats", description: "Resource and credit transactions" },
+      { name: "fleet_stats", description: "Fleet composition and status" },
+      { name: "comprehensive", description: "All available stats combined" },
+    ],
+  });
+});
+
 router.get("/player/:playerId/stats/:statType", async (req, res) => {
+  const { playerId, statType } = req.params;
+  if (!requireOwnPlayer(req, res, playerId)) return;
+
   try {
-    const { playerId, statType } = req.params;
     let stats = {};
-
     switch (statType) {
-      case "player_stats":
-        const playerData = await executeQuery("SELECT * FROM players WHERE id = ?", [playerId]);
-        if (playerData.length) {
-          stats = playerData[0];
-        }
+      case "player_stats": {
+        const players = await executeQuery(
+          `SELECT id, username, credits, \`rank\`, level, guild, created_at
+           FROM players WHERE id = ? LIMIT 1`,
+          [playerId],
+        );
+        stats = players[0] || null;
         break;
-
-      case "combat_stats":
-        const combatData = await executeQuery(
-          `SELECT * FROM combat_logs 
+      }
+      case "combat_stats": {
+        const combat = await executeQuery(
+          `SELECT * FROM combat_logs
            WHERE player_id = ? AND event_date >= DATE_SUB(NOW(), INTERVAL 7 DAY)
            ORDER BY event_date DESC`,
-          [playerId]
+          [playerId],
         );
         stats = {
-          totalBattles: combatData.length,
-          victories: combatData.filter(c => c.outcome === "victory").length,
-          defeats: combatData.filter(c => c.outcome === "defeat").length,
-          totalDamageDealt: combatData.reduce((sum, c) => sum + (c.damage_dealt || 0), 0),
-          totalDamageTaken: combatData.reduce((sum, c) => sum + (c.damage_taken || 0), 0),
-          recentBattles: combatData.slice(0, 10),
+          totalBattles: combat.length,
+          victories: combat.filter((event) => event.outcome === "victory").length,
+          defeats: combat.filter((event) => event.outcome === "defeat").length,
+          totalDamageDealt: combat.reduce((sum, event) => sum + Number(event.damage_dealt || 0), 0),
+          totalDamageTaken: combat.reduce((sum, event) => sum + Number(event.damage_taken || 0), 0),
+          recentBattles: combat.slice(0, 10),
         };
         break;
-
-      case "economy_stats":
-        const economyData = await executeQuery(
-          `SELECT * FROM economy_events 
+      }
+      case "economy_stats": {
+        const economy = await executeQuery(
+          `SELECT * FROM economy_events
            WHERE player_id = ? AND event_date >= DATE_SUB(NOW(), INTERVAL 7 DAY)
            ORDER BY event_date DESC`,
-          [playerId]
+          [playerId],
         );
         stats = {
-          totalTransactions: economyData.length,
-          totalIncome: economyData
-            .filter(e => e.event_type === "income")
-            .reduce((sum, e) => sum + (e.amount || 0), 0),
-          totalExpenses: economyData
-            .filter(e => e.event_type === "expense")
-            .reduce((sum, e) => sum + (e.amount || 0), 0),
-          recentEvents: economyData.slice(0, 15),
+          totalTransactions: economy.length,
+          totalIncome: economy
+            .filter((event) => event.event_type === "income")
+            .reduce((sum, event) => sum + Number(event.amount || 0), 0),
+          totalExpenses: economy
+            .filter((event) => event.event_type === "expense")
+            .reduce((sum, event) => sum + Number(event.amount || 0), 0),
+          recentEvents: economy.slice(0, 15),
         };
         break;
-
-      case "fleet_stats":
-        // This would depend on your fleet table structure
-        stats = {
-          message: "Fleet stats endpoint - integrate with your fleet data",
-          placeholder: true,
-        };
+      }
+      case "fleet_stats": {
+        const fleet = await executeQuery(
+          `SELECT COUNT(*) AS ship_count, SUM(hp) AS total_hp
+           FROM ships WHERE player_id = ?`,
+          [playerId],
+        );
+        stats = fleet[0] || { ship_count: 0, total_hp: 0 };
         break;
-
-      case "comprehensive":
-        const [playerComp, combatComp, economyComp] = await Promise.all([
-          executeQuery("SELECT * FROM players WHERE id = ?", [playerId]),
+      }
+      case "comprehensive": {
+        const [players, combat, economy] = await Promise.all([
           executeQuery(
-            `SELECT * FROM combat_logs 
-             WHERE player_id = ? AND event_date >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-             ORDER BY event_date DESC`,
-            [playerId]
+            `SELECT id, username, credits, \`rank\`, level, guild, created_at
+             FROM players WHERE id = ? LIMIT 1`,
+            [playerId],
           ),
           executeQuery(
-            `SELECT * FROM economy_events 
+            `SELECT outcome, damage_dealt, damage_taken, event_date
+             FROM combat_logs
              WHERE player_id = ? AND event_date >= DATE_SUB(NOW(), INTERVAL 7 DAY)
              ORDER BY event_date DESC`,
-            [playerId]
+            [playerId],
+          ),
+          executeQuery(
+            `SELECT event_type, amount, event_date
+             FROM economy_events
+             WHERE player_id = ? AND event_date >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+             ORDER BY event_date DESC`,
+            [playerId],
           ),
         ]);
-
         stats = {
-          playerInfo: playerComp[0] || null,
+          playerInfo: players[0] || null,
           combatStats: {
-            totalBattles: combatComp.length,
-            victories: combatComp.filter(c => c.outcome === "victory").length,
-            defeats: combatComp.filter(c => c.outcome === "defeat").length,
-            winRate: combatComp.length ? ((combatComp.filter(c => c.outcome === "victory").length / combatComp.length) * 100).toFixed(2) : 0,
-            totalDamageDealt: combatComp.reduce((sum, c) => sum + (c.damage_dealt || 0), 0),
-            totalDamageTaken: combatComp.reduce((sum, c) => sum + (c.damage_taken || 0), 0),
+            totalBattles: combat.length,
+            victories: combat.filter((event) => event.outcome === "victory").length,
+            defeats: combat.filter((event) => event.outcome === "defeat").length,
+            winRate: combat.length
+              ? Number(((combat.filter((event) => event.outcome === "victory").length / combat.length) * 100).toFixed(2))
+              : 0,
+            totalDamageDealt: combat.reduce((sum, event) => sum + Number(event.damage_dealt || 0), 0),
+            totalDamageTaken: combat.reduce((sum, event) => sum + Number(event.damage_taken || 0), 0),
           },
           economyStats: {
-            totalTransactions: economyComp.length,
-            totalIncome: economyComp
-              .filter(e => e.event_type === "income")
-              .reduce((sum, e) => sum + (e.amount || 0), 0),
-            totalExpenses: economyComp
-              .filter(e => e.event_type === "expense")
-              .reduce((sum, e) => sum + (e.amount || 0), 0),
+            totalTransactions: economy.length,
+            totalIncome: economy
+              .filter((event) => event.event_type === "income")
+              .reduce((sum, event) => sum + Number(event.amount || 0), 0),
+            totalExpenses: economy
+              .filter((event) => event.event_type === "expense")
+              .reduce((sum, event) => sum + Number(event.amount || 0), 0),
           },
         };
         break;
-
+      }
       default:
         return res.status(400).json({ error: "Invalid stat type" });
     }
 
-    res.json({ playerId, statType, stats, timestamp: new Date() });
+    return res.json({ playerId, statType, stats, timestamp: new Date() });
   } catch (error) {
-    console.error("Error fetching stats:", error);
-    res.status(500).json({ error: error.message });
+    return handleDatabaseError(res, error, "Failed to fetch player report stats:");
   }
 });
 
-// POST /api/reports/generate - Generate report on-demand
-router.post("/generate", async (req, res) => {
+router.post("/generate", reportGenerationLimit, async (req, res) => {
   try {
-    const { playerId, email } = req.body;
-
-    if (!playerId) {
-      return res.status(400).json({ error: "playerId is required" });
+    const players = await executeQuery(
+      "SELECT email FROM players WHERE id = ? LIMIT 1",
+      [req.user.sub],
+    );
+    if (!players[0]?.email) {
+      return res.status(409).json({ error: "Add an email address to your account before requesting reports" });
     }
 
-    // Send email report
-    const result = await sendReportEmail(playerId, email);
-    res.json({
+    const result = await sendReportEmail(req.user.sub);
+    return res.json({
       success: true,
       message: "Report generated and sent successfully",
       messageId: result.messageId,
       timestamp: new Date(),
     });
   } catch (error) {
-    console.error("Error generating report:", error);
-    res.status(500).json({ error: error.message });
+    console.error("Failed to generate player report:", error);
+    return res.status(500).json({ error: "Unable to generate report" });
   }
 });
 
-// POST /api/reports/generate-batch - Generate reports for multiple players
-router.post("/generate-batch", async (req, res) => {
-  try {
-    const { playerIds } = req.body;
-
-    if (!Array.isArray(playerIds) || playerIds.length === 0) {
-      return res.status(400).json({ error: "playerIds array is required" });
-    }
-
-    const results = await sendBatchReports(playerIds);
-    res.json({
-      success: true,
-      message: `Reports processed. Sent: ${results.sent.length}, Failed: ${results.failed.length}`,
-      details: results,
-      timestamp: new Date(),
-    });
-  } catch (error) {
-    console.error("Error generating batch reports:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// POST /api/reports/send-all-weekly - Send weekly reports to all players (admin only)
-router.post("/send-all-weekly", async (req, res) => {
-  try {
-    // In production, add proper authentication check here
-    const results = await sendAllPlayersWeeklyReports();
-    res.json({
-      success: true,
-      message: "Weekly reports sent to all players",
-      results,
-      timestamp: new Date(),
-    });
-  } catch (error) {
-    console.error("Error sending weekly reports:", error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// GET /api/reports/schedule - View scheduled reports
 router.get("/schedule", async (req, res) => {
   try {
     const reports = await executeQuery(
-      "SELECT * FROM reports ORDER BY created_at DESC LIMIT 50"
+      `SELECT id, report_type, title, status, email_sent_at, created_at
+       FROM reports
+       WHERE player_id = ?
+       ORDER BY created_at DESC
+       LIMIT 20`,
+      [req.user.sub],
     );
-    res.json({
+    return res.json({
       reports,
-      schedule: {
-        frequency: "Weekly",
-        dayOfWeek: "Monday",
-        time: "00:00 UTC",
-      },
+      schedule: getSchedulerStatus(),
       timestamp: new Date(),
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleDatabaseError(res, error, "Failed to load report schedule:");
   }
 });
 
-// GET /api/reports/history/:playerId - Get report history for a player
 router.get("/history/:playerId", async (req, res) => {
+  const { playerId } = req.params;
+  if (!requireOwnPlayer(req, res, playerId)) return;
+
   try {
-    const { playerId } = req.params;
     const reports = await executeQuery(
-      "SELECT * FROM reports WHERE player_id = ? ORDER BY created_at DESC LIMIT 20",
-      [playerId]
+      `SELECT id, report_type, title, status, email_sent_at, created_at
+       FROM reports
+       WHERE player_id = ?
+       ORDER BY created_at DESC
+       LIMIT 20`,
+      [playerId],
     );
-    res.json({ playerId, reports, timestamp: new Date() });
+    return res.json({ playerId, reports, timestamp: new Date() });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleDatabaseError(res, error, "Failed to load report history:");
   }
 });
 
-// GET /api/reports/status/:reportId - Get status of a specific report
 router.get("/status/:reportId", async (req, res) => {
   try {
-    const { reportId } = req.params;
-    const report = await executeQuery("SELECT * FROM reports WHERE id = ?", [reportId]);
-
-    if (!report || report.length === 0) {
-      return res.status(404).json({ error: "Report not found" });
-    }
-
-    res.json({ report: report[0], timestamp: new Date() });
+    const reports = await executeQuery(
+      `SELECT id, report_type, title, status, email_sent_at, created_at
+       FROM reports
+       WHERE id = ? AND player_id = ?
+       LIMIT 1`,
+      [req.params.reportId, req.user.sub],
+    );
+    if (reports.length === 0) return res.status(404).json({ error: "Report not found" });
+    return res.json({ report: reports[0], timestamp: new Date() });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return handleDatabaseError(res, error, "Failed to load report status:");
   }
 });
 

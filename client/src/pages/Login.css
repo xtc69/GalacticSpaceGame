@@ -49,6 +49,21 @@
   color: var(--text-muted);
 }
 
+.login__card .login__option {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.login__card .login__option input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
 .login__card input {
   background: var(--track-bg);
   border: 1px solid var(--track-border);

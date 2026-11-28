@@ -8,13 +8,15 @@ const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
   port: process.env.SMTP_PORT,
   secure: process.env.SMTP_PORT == 465,
+  disableFileAccess: true,
+  disableUrlAccess: true,
   auth: {
     user: process.env.SMTP_USER,
     pass: process.env.SMTP_PASSWORD,
   },
 });
 
-export async function sendReportEmail(playerId, playerEmail) {
+export async function sendReportEmail(playerId) {
   try {
     // Fetch player stats
     const playerStats = await executeQuery(
@@ -27,7 +29,10 @@ export async function sendReportEmail(playerId, playerEmail) {
     }
 
     const player = playerStats[0];
-    const recipientEmail = playerEmail || player.email || process.env.REPORT_ADMIN_EMAIL;
+    if (!player.email) {
+      throw new Error("Player does not have an email address");
+    }
+    const recipientEmail = player.email;
 
     // Fetch combat logs from last 7 days
     const combatData = await executeQuery(

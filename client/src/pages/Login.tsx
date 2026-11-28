@@ -2,18 +2,28 @@ import { useState, type FormEvent } from "react";
 import { useAuth } from "../context/AuthContext";
 import "./Login.css";
 
+const SAVED_USERNAME_KEY = "space.auth.username";
+
 export function Login() {
   const { login, register, loading, error } = useAuth();
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [username, setUsername] = useState("commander");
-  const [password, setPassword] = useState("password123");
+  const [username, setUsername] = useState(() => localStorage.getItem(SAVED_USERNAME_KEY) ?? "");
+  const [password, setPassword] = useState("");
+  const [saveUsername, setSaveUsername] = useState(() => localStorage.getItem(SAVED_USERNAME_KEY) !== null);
+  const [rememberMe, setRememberMe] = useState(false);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (mode === "login") {
-      await login(username, password).catch(() => {});
+      await login(username, password, rememberMe).then(() => {
+        if (saveUsername) localStorage.setItem(SAVED_USERNAME_KEY, username);
+        else localStorage.removeItem(SAVED_USERNAME_KEY);
+      }).catch(() => {});
     } else {
-      await register(username, password).catch(() => {});
+      await register(username, password).then(() => {
+        if (saveUsername) localStorage.setItem(SAVED_USERNAME_KEY, username);
+        else localStorage.removeItem(SAVED_USERNAME_KEY);
+      }).catch(() => {});
     }
   }
 
@@ -26,12 +36,44 @@ export function Login() {
 
         <label>
           Username
-          <input value={username} onChange={(e) => setUsername(e.target.value)} required />
+          <input
+            autoComplete="username"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            required
+          />
         </label>
         <label>
           Password
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={6} />
+          <input
+            autoComplete={mode === "login" ? "current-password" : "new-password"}
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            minLength={8}
+            maxLength={72}
+          />
         </label>
+
+        <label className="login__option">
+          <input
+            type="checkbox"
+            checked={saveUsername}
+            onChange={(event) => setSaveUsername(event.target.checked)}
+          />
+          Save username on this browser
+        </label>
+        {mode === "login" && (
+          <label className="login__option">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(event) => setRememberMe(event.target.checked)}
+            />
+            Remember me for 30 days on this browser
+          </label>
+        )}
 
         {error && <div className="login__error">{error}</div>}
 
@@ -46,8 +88,6 @@ export function Login() {
         >
           {mode === "login" ? "Need an account? Register" : "Have an account? Log in"}
         </button>
-
-        <p className="login__hint">Demo: commander / password123</p>
       </form>
     </div>
   );

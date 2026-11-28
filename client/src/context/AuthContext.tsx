@@ -6,8 +6,9 @@ interface AuthContextValue {
   token: string | null;
   player: Player | null;
   loading: boolean;
+  initializing: boolean;
   error: string | null;
-  login: (username: string, password: string) => Promise<void>;
+  login: (username: string, password: string, rememberMe: boolean) => Promise<void>;
   register: (username: string, password: string) => Promise<void>;
   logout: () => void;
   refreshPlayer: () => Promise<void>;
@@ -15,12 +16,13 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const STORAGE_KEY = "space.auth.token";
+const LEGACY_STORAGE_KEY = "space.auth.token";
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem(STORAGE_KEY));
+  const [token, setToken] = useState<string | null>(null);
   const [player, setPlayer] = useState<Player | null>(null);
   const [loading, setLoading] = useState(false);
+  const [initializing, setInitializing] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const refreshPlayer = useCallback(async () => {
@@ -30,25 +32,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [token]);
 
   useEffect(() => {
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+    let mounted = true;
+    api.session()
+      .then(({ token: sessionToken }) => {
+        if (mounted) setToken(sessionToken);
+      })
+      .catch(() => {
+        if (mounted) setToken(null);
+      })
+      .finally(() => {
+        if (mounted) setInitializing(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!token) {
       setPlayer(null);
       disconnectSocket();
       return;
     }
-    localStorage.setItem(STORAGE_KEY, token);
     connectSocket(token);
     refreshPlayer().catch(() => {
       setToken(null);
-      localStorage.removeItem(STORAGE_KEY);
+      void api.logout().catch((err: unknown) => {
+        console.error("Failed to clear invalid remembered login cookie:", err);
+      });
     });
     return () => disconnectSocket();
   }, [token, refreshPlayer]);
 
-  const login = useCallback(async (username: string, password: string) => {
+  const login = useCallback(async (username: string, password: string, rememberMe: boolean) => {
     setLoading(true);
     setError(null);
     try {
-      const { token: newToken } = await api.login(username, password);
+      const { token: newToken } = await api.login(username, password, rememberMe);
       setToken(newToken);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
@@ -74,12 +95,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     setToken(null);
-    localStorage.removeItem(STORAGE_KEY);
+    void api.logout().catch((err: unknown) => {
+      console.error("Failed to clear remembered login cookie:", err);
+    });
   }, []);
 
   const value = useMemo(
-    () => ({ token, player, loading, error, login, register, logout, refreshPlayer }),
-    [token, player, loading, error, login, register, logout, refreshPlayer]
+    () => ({ token, player, loading, initializing, error, login, register, logout, refreshPlayer }),
+    [token, player, loading, initializing, error, login, register, logout, refreshPlayer]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
