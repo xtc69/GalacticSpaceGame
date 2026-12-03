@@ -21,6 +21,23 @@ export function verifyToken(token) {
   return jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
 }
 
+export function isAdminUser(user) {
+  const username = typeof user?.username === "string" ? user.username.trim().toLowerCase() : "";
+  if (!username) return false;
+  const admins = (process.env.ADMIN_USERNAMES || "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  return admins.includes(username);
+}
+
+export function requireAdmin(req, res, next) {
+  if (!isAdminUser(req.user)) {
+    return res.status(403).json({ error: "Admin access is required for balance tools" });
+  }
+  return next();
+}
+
 export function getRememberCookieToken(req) {
   const cookieHeader = req.headers.cookie;
   if (!cookieHeader) return null;

@@ -1,0 +1,61 @@
+.ship-window {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 8;
+  display: grid;
+  grid-template-rows: auto auto;
+  gap: 8px;
+  width: min(760px, calc(100% - 40px));
+  max-height: calc(100% - 40px);
+  overflow-y: auto;
+  padding: 12px;
+  border: 1px solid rgba(115, 211, 208, .45);
+  background: rgba(5, 20, 29, .92);
+  box-shadow: 0 0 28px rgba(0, 0, 0, .55);
+  color: #dce8ed;
+  font: 11px/1.3 ui-monospace, monospace;
+  transform: translate(-50%, -50%);
+}
+.ship-window__header { display: flex; justify-content: space-between; gap: 8px; }
+.ship-window__header strong, .ship-window__header small { display: block; }
+.ship-window__header strong { font-size: 14px; }
+.ship-window__header small { margin-top: 2px; color: #8ca7aa; }
+.ship-window__header button { width: 26px; height: 26px; border: 1px solid rgba(115, 211, 208, .5); border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.ship-window__actions { display: flex; align-items: flex-start; gap: 6px; }
+.ship-window__header .ship-window__locate { width: auto; padding: 0 10px; border-radius: 13px; font: inherit; }
+.ship-window__header .pin-button { border-radius: 50%; }
+.ship-window__body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 160px); gap: 10px; align-items: start; }
+.ship-window__loadout { display: grid; min-width: 0; grid-template-columns: minmax(90px, 1fr) minmax(90px, .9fr) minmax(90px, 1fr); align-items: center; gap: 8px; padding: 8px; border: 1px solid rgba(115, 211, 208, .18); background: radial-gradient(ellipse at center, rgba(33, 99, 111, .22), transparent 62%), rgba(3, 12, 20, .52); }
+.ship-window__slots { display: grid; gap: 10px; }
+.ship-window__slots--left { grid-column: 1; }
+.ship-window__slots--right { grid-column: 3; }
+.ship-window__slot { min-height: 64px; padding: 8px; border: 1px dashed rgba(115, 211, 208, .35); background: rgba(9, 29, 37, .6); }
+.ship-window__slot--filled { border-style: solid; border-color: #f2c477; }
+.ship-window__slot span, .ship-window__slot strong, .ship-window__slot small { display: block; }
+.ship-window__slot span { color: #73d3d0; font-size: 9px; text-transform: uppercase; }
+.ship-window__slot strong { margin: 4px 0 2px; font-size: 11px; }
+.ship-window__slot small { color: #718b8d; font-size: 9px; }
+.ship-window__slot[draggable="true"] { cursor: grab; }
+.ship-window__slot button { margin-top: 5px; padding: 3px 4px; border: 1px solid rgba(115, 211, 208, .4); background: #102b3a; color: #dce8ed; font: 9px ui-monospace, monospace; cursor: pointer; }
+.ship-window__ship { grid-column: 2; grid-row: 1; display: flex; min-width: 0; flex-direction: column; align-items: center; justify-content: center; color: #b7d5d9; text-align: center; }
+.ship-window__ship svg { display: block; width: min(100%, 145px); max-height: 200px; filter: drop-shadow(0 0 14px rgba(81, 196, 198, .3)); }
+.ship-window__ship > span { margin-top: 3px; color: #f2c477; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; }
+.ship-window__ship > small { margin-top: 3px; color: #718b8d; font-size: 9px; letter-spacing: .8px; }
+.ship-window__stats { display: grid; gap: 5px; font-size: 10px; }
+.ship-window__stats > div { min-width: 0; }
+.ship-window__stats span, .ship-window__stats strong { display: block; }
+.ship-window__stats span, .ship-window__fuel > span { color: #8ca7aa; font-size: 9px; text-transform: uppercase; }
+.ship-window__stats strong { overflow-wrap: anywhere; }
+.ship-window__fuel { margin-top: 4px; }
+.ship-window__error { margin: 0; color: #f19a91; }
+
+@media (max-width: 520px) {
+  .ship-window { width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 12px; }
+  .ship-window__body { grid-template-columns: minmax(0, 1fr) minmax(100px, 125px); }
+  .ship-window__loadout { grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px; }
+  .ship-window__ship { grid-column: 1 / -1; grid-row: 1; }
+  .ship-window__ship svg { width: 100px; max-height: 145px; }
+  .ship-window__slots--left, .ship-window__slots--right { grid-column: auto; grid-row: 2; }
+  .ship-window__slot { min-height: 58px; padding: 6px; }
+}

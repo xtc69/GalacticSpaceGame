@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { fleetApi, type FleetClass, type ShipDesign, type ShipDesignInput } from "../api/client";
+import { fleetApi, inventoryApi, type FleetClass, type ShipDesign, type ShipDesignInput, type TlsHandshake } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import "./ShipDesigner.css";
 
-type DesignLevels = Pick<ShipDesignInput, "sizeLevel" | "engineLevel" | "armorLevel" | "weaponLevel" | "cargoLevel">;
+type DesignLevels = Pick<ShipDesignInput, "sizeLevel" | "engineLevel" | "armorLevel" | "weaponLevel" | "cargoLevel" | "fuelLevel">;
 
 const DEFAULT_LEVELS: DesignLevels = {
   sizeLevel: 4,
@@ -11,8 +11,9 @@ const DEFAULT_LEVELS: DesignLevels = {
   armorLevel: 6,
   weaponLevel: 7,
   cargoLevel: 7,
+  fuelLevel: 5,
 };
-const DESIGN_BUDGET = 30;
+const DESIGN_BUDGET = 35;
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : "An unexpected error occurred.";
@@ -29,7 +30,20 @@ export function ShipDesigner({ onFleetUpdated }: { onFleetUpdated: () => Promise
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
+  const [handshake, setHandshake] = useState<TlsHandshake | null>(null);
+  const [handshakeError, setHandshakeError] = useState(false);
 
+  useEffect(() => {
+    if (!token) return;
+    let mounted = true;
+    const runHandshake = () => inventoryApi.handshake(token)
+      .then((result) => { if (mounted) { setHandshake(result); setHandshakeError(false); } })
+      .catch(() => { if (mounted) setHandshakeError(true); });
+    void runHandshake();
+    const timer = window.setInterval(runHandshake, 60_000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, [token]);
+  const channelBlocked = handshakeError || (handshake !== null && !handshake.ok);
   async function loadDesignData() {
     if (!token) return;
     const [classResult, designResult] = await Promise.all([
@@ -74,6 +88,7 @@ export function ShipDesigner({ onFleetUpdated }: { onFleetUpdated: () => Promise
       defense: round(selectedClass.base_defense * (0.55 + levels.armorLevel * 0.1)),
       cargo: round(selectedClass.base_cargo * (0.4 + size * 0.1 + levels.cargoLevel * 0.15)),
       speed: round((8 + levels.engineLevel * 2) / Math.sqrt(size)),
+      fuelCapacity: levels.fuelLevel * 200,
       cost: Math.round(Number(selectedClass.build_cost) + size * 3000 + levels.engineLevel * 3500
         + levels.armorLevel * 2500 + levels.weaponLevel * 4000 + levels.cargoLevel * 1000),
       buildTime: Math.ceil(Number(selectedClass.build_time_minutes) * (0.5 + size * 0.1 + levels.armorLevel * 0.025)),
@@ -90,6 +105,7 @@ export function ShipDesigner({ onFleetUpdated }: { onFleetUpdated: () => Promise
       armorLevel: design.armor_level,
       weaponLevel: design.weapon_level,
       cargoLevel: design.cargo_level,
+      fuelLevel: design.fuel_level,
     });
     setFeedback(null);
   }
@@ -165,6 +181,24 @@ export function ShipDesigner({ onFleetUpdated }: { onFleetUpdated: () => Promise
         </div>
         <button type="button" onClick={startNewDesign}>New design</button>
       </header>
+      <div
+        className={`ship-designer__tls${channelBlocked ? " ship-designer__tls--blocked" : handshake?.secure ? " ship-designer__tls--secure" : ""}`}
+        role="status"
+      >
+        <strong>TLS handshake</strong>
+        <span>
+          {handshakeError
+            ? "Handshake failed — design changes are locked."
+            : !handshake
+              ? "Negotiating secure channel…"
+              : handshake.secure
+                ? `Secure · ${handshake.protocol ?? "TLS"}${handshake.cipher ? ` · ${handshake.cipher}` : ""}`
+                : handshake.required
+                  ? "Connection is not encrypted — design changes are locked."
+                  : "Development connection (not encrypted)"}
+        </span>
+        {handshake && <code title="Hashed account identifier">acct {handshake.accountHash.slice(0, 12)}…</code>}
+      </div>
       <div className="ship-designer__workspace">
         <aside className="ship-designer__saved">
           <div className="ship-designer__section-title">Saved blueprints <strong>{designs.length}</strong></div>
@@ -209,6 +243,7 @@ export function ShipDesigner({ onFleetUpdated }: { onFleetUpdated: () => Promise
               ["armorLevel", "Armor & shields", "Improves survivability and defense."],
               ["weaponLevel", "Weapons", "Increases attack rating."],
               ["cargoLevel", "Cargo systems", "Increases cargo capacity."],
+              ["fuelLevel", "Fuel tank", "Each level adds 200 fuel capacity."],
             ] as const).map(([field, label, description]) => (
               <label className="ship-designer__slider" key={field}>
                 <span className="ship-designer__slider-label"><strong>{label}</strong><output>{levels[field]} / 10</output></span>
@@ -226,15 +261,15 @@ export function ShipDesigner({ onFleetUpdated }: { onFleetUpdated: () => Promise
             ))}
           </div>
           <div className="ship-designer__actions">
-            <button type="button" onClick={saveDesign} disabled={busy || !designName.trim() || pointsUsed > DESIGN_BUDGET}>
+            <button type="button" onClick={saveDesign} disabled={channelBlocked || busy || !designName.trim() || pointsUsed > DESIGN_BUDGET}>
               {busy ? "Working…" : editingId ? "Save changes" : "Save blueprint"}
             </button>
-            {editingId && <button type="button" className="ship-designer__danger" onClick={deleteDesign} disabled={busy}>Delete</button>}
+            {editingId && <button type="button" className="ship-designer__danger" onClick={deleteDesign} disabled={channelBlocked || busy}>Delete</button>}
             <label className="ship-designer__build">
               <span>Ship name</span>
               <input maxLength={64} value={shipName} onChange={(event) => setShipName(event.target.value)} placeholder="Name the ship" />
             </label>
-            <button type="button" onClick={buildShip} disabled={busy || !editingId || !shipName.trim()}>
+            <button type="button" onClick={buildShip} disabled={channelBlocked || busy || !editingId || !shipName.trim()}>
               Build custom ship
             </button>
           </div>
@@ -252,6 +287,7 @@ export function ShipDesigner({ onFleetUpdated }: { onFleetUpdated: () => Promise
                 <div><dt>Defense</dt><dd>{preview.defense.toLocaleString()}</dd></div>
                 <div><dt>Cargo</dt><dd>{preview.cargo.toLocaleString()}</dd></div>
                 <div><dt>Travel rating</dt><dd>{preview.speed}</dd></div>
+                <div><dt>Fuel capacity</dt><dd>{preview.fuelCapacity.toLocaleString()}</dd></div>
                 <div><dt>Crew</dt><dd>{Math.round(Number(selectedClass?.crew_capacity) * (0.6 + levels.sizeLevel * 0.08)).toLocaleString()}</dd></div>
                 <div><dt>Construction</dt><dd>{preview.buildTime} min</dd></div>
                 <div><dt>Build cost</dt><dd>{preview.cost.toLocaleString()} cr</dd></div>

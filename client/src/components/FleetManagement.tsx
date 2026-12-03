@@ -9,6 +9,7 @@ import {
   type FleetUpdate,
   type HomeworldMiningStatus,
   type NearbyPlayer,
+  type ExplorationStatus,
 } from "../api/client";
 import { subscribeSocket } from "../api/socket";
 import { useAuth } from "../context/AuthContext";
@@ -24,6 +25,13 @@ const FLEET_RESOURCES: FleetResource[] = [
   "mining",
 ];
 
+interface FleetManagementProps {
+  onMiningStatusChange?: (status: HomeworldMiningStatus) => void;
+  onExplorationUpdated: (status: ExplorationStatus) => void;
+  windowMode?: "fleet" | "scanner";
+  onWindowModeChange?: (mode: "fleet" | "scanner") => void;
+}
+
 function getPercentage(value: number, maximum: number): number {
   if (maximum <= 0) return 0;
   return Math.max(0, Math.min(100, (value / maximum) * 100));
@@ -33,27 +41,31 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "An unexpected error occurred.";
 }
 
-export function FleetManagement() {
-  const { token } = useAuth();
+export function FleetManagement({
+  onMiningStatusChange,
+  onExplorationUpdated,
+  windowMode,
+  onWindowModeChange,
+}: FleetManagementProps) {
+  const { token, player } = useAuth();
   const [ships, setShips] = useState<FleetShip[]>([]);
   const [fleets, setFleets] = useState<FleetFormation[]>([]);
   const [shipClasses, setShipClasses] = useState<FleetClass[]>([]);
   const [selectedShip, setSelectedShip] = useState<FleetShip | null>(null);
   const [activeTab, setActiveTab] = useState<
-    "overview" | "builder" | "scanner" | "engagements" | "mining"
+    "overview" | "builder" | "scanner" | "engagements"
   >("overview");
   const [buildingShip, setBuildingShip] = useState(false);
   const [movingShip, setMovingShip] = useState(false);
+  const [refittingShip, setRefittingShip] = useState(false);
   const [newShipName, setNewShipName] = useState("");
   const [selectedClass, setSelectedClass] = useState<number | null>(null);
   const [moveDestX, setMoveDestX] = useState("");
   const [moveDestY, setMoveDestY] = useState("");
   const [nearbyPlayers, setNearbyPlayers] = useState<NearbyPlayer[]>([]);
   const [engagements, setEngagements] = useState<FleetEngagement[]>([]);
-  const [mining, setMining] = useState<HomeworldMiningStatus | null>(null);
-  const [workerAssignment, setWorkerAssignment] = useState("0");
-  const [updatingWorkers, setUpdatingWorkers] = useState(false);
   const [scanActive, setScanActive] = useState(false);
+  const [engagingPlayerId, setEngagingPlayerId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     message: string;
     isError: boolean;
@@ -79,8 +91,7 @@ export function FleetManagement() {
       if (resources.includes("mining")) {
         requests.push(
           api.mining(token).then((status) => {
-            setMining(status);
-            setWorkerAssignment(String(status.workersAssigned));
+            onMiningStatusChange?.(status);
           }),
         );
       }
@@ -101,7 +112,7 @@ export function FleetManagement() {
 
       await Promise.all(requests);
     },
-    [token],
+    [onMiningStatusChange, token],
   );
 
   useEffect(() => {
@@ -109,6 +120,7 @@ export function FleetManagement() {
 
     let mounted = true;
     let subscribedSocket: Socket | null = null;
+    let lastMiningRefreshAt = 0;
     const reportError = (error: unknown) => {
       console.error("Error refreshing fleet data:", error);
       if (mounted) {
@@ -123,11 +135,20 @@ export function FleetManagement() {
       refreshAll();
     };
     const onFleetUpdate = (update?: FleetUpdate) => {
-      const resources = Array.isArray(update?.resources)
+      let resources = Array.isArray(update?.resources)
         ? update.resources.filter((resource): resource is FleetResource =>
             FLEET_RESOURCES.includes(resource),
           )
         : FLEET_RESOURCES;
+      if (resources.includes("mining")) {
+        const now = Date.now();
+        if (now - lastMiningRefreshAt < 2000) {
+          resources = resources.filter((resource) => resource !== "mining");
+        } else {
+          lastMiningRefreshAt = now;
+        }
+      }
+      if (resources.length === 0) return;
       void refreshFleetData(resources).catch(reportError);
     };
     const onConnectError = (error: Error) => {
@@ -170,32 +191,6 @@ export function FleetManagement() {
     };
   }, [refreshFleetData, token]);
 
-  const handleWorkerAssignment = async () => {
-    const workersAssigned = Number(workerAssignment);
-    if (
-      !token ||
-      !Number.isSafeInteger(workersAssigned) ||
-      workersAssigned < 0 ||
-      workersAssigned > (mining?.workersAvailable ?? 0)
-    ) {
-      setFeedback({ message: "Choose a whole worker count within the available workforce.", isError: true });
-      return;
-    }
-
-    setUpdatingWorkers(true);
-    setFeedback(null);
-    try {
-      await api.assignMiningWorkers(token, workersAssigned);
-      await refreshFleetData(["mining"]);
-      setFeedback({ message: `Assigned ${workersAssigned} workers to homeworld mining.`, isError: false });
-    } catch (error) {
-      console.error("Error assigning homeworld mining workers:", error);
-      setFeedback({ message: getErrorMessage(error), isError: true });
-    } finally {
-      setUpdatingWorkers(false);
-    }
-  };
-
   const handleBuildShip = async () => {
     const shipName = newShipName.trim();
     if (!token || selectedClass === null || !shipName) return;
@@ -226,7 +221,12 @@ export function FleetManagement() {
     setMovingShip(true);
     setFeedback(null);
     try {
-      const result = await fleetApi.move(token, selectedShip.id, destX, destY);
+      const destinationName = player?.homePlanet
+        && Math.abs(destX - player.homePlanet.x) < 0.01
+        && Math.abs(destY - player.homePlanet.y) < 0.01
+        ? player.homePlanet.name
+        : undefined;
+      const result = await fleetApi.move(token, selectedShip.id, destX, destY, destinationName);
       setFeedback({ message: result.message, isError: false });
       setMoveDestX("");
       setMoveDestY("");
@@ -239,19 +239,101 @@ export function FleetManagement() {
     }
   };
 
+  const handleMiningTool = async () => {
+    if (!token || !selectedShip) return;
+    const equipped = selectedShip.mining_tool !== "laser_cutter";
+    setRefittingShip(true);
+    setFeedback(null);
+    try {
+      await fleetApi.equipMiningTool(token, selectedShip.id, equipped);
+      await refreshFleetData(["ships", "mining"]);
+      setFeedback({ message: equipped ? "Laser cutter equipped." : "Laser cutter removed.", isError: false });
+    } catch (error) {
+      console.error("Error refitting mining tool:", error);
+      setFeedback({ message: getErrorMessage(error), isError: true });
+    } finally {
+      setRefittingShip(false);
+    }
+  };
+
   const handleScan = async () => {
     if (!token) return;
 
     setScanActive(true);
     setFeedback(null);
+    const [systemsResult, contactsResult] = await Promise.allSettled([
+      api.scanSystems(token),
+      fleetApi.nearby(token),
+    ]);
+    const messages: string[] = [];
+    let hasError = false;
+
+    if (systemsResult.status === "fulfilled") {
+      const result = systemsResult.value;
+      onExplorationUpdated(result);
+      if (result.surveyedHomeSystem) {
+        messages.push(`Home system surveyed: ${result.newlyDiscoveredWorlds} new worlds found.`);
+      } else if (result.discoveredGalaxy) {
+        messages.push(`New system discovered: ${result.discoveredGalaxy.name} · ${result.newlyDiscoveredWorlds} worlds.`);
+      }
+    } else {
+      console.error("Error scanning nearby systems:", systemsResult.reason);
+      messages.push(getErrorMessage(systemsResult.reason));
+      hasError = true;
+    }
+
+    if (contactsResult.status === "fulfilled") {
+      setNearbyPlayers(contactsResult.value.nearbyPlayers);
+      messages.push(`${contactsResult.value.nearbyPlayers.length} ship contacts detected.`);
+    } else {
+      console.error("Error scanning nearby ships:", contactsResult.reason);
+      setNearbyPlayers([]);
+      messages.push(getErrorMessage(contactsResult.reason));
+      hasError = true;
+    }
+
+    setFeedback({ message: messages.join(" "), isError: hasError });
+    setScanActive(false);
+  };
+
+  const handleEngage = async (target: NearbyPlayer) => {
+    if (!token || engagingPlayerId) return;
+    const ship = selectedShip ?? ships[0];
+    if (!ship) {
+      setFeedback({ message: "Build a ship before engaging a target.", isError: true });
+      return;
+    }
+
+    setEngagingPlayerId(target.id);
+    setFeedback(null);
     try {
-      const result = await fleetApi.nearby(token);
-      setNearbyPlayers(result.nearbyPlayers);
+      let attackingFleet = fleets.find((fleet) => fleet.ship_count > 0);
+      if (!attackingFleet) {
+        const fleetName = `${player?.username.slice(0, 48) ?? "Command"} Strike Fleet`;
+        const created = await fleetApi.create(token, fleetName);
+        await fleetApi.addShip(token, created.fleet.id, ship.id);
+        attackingFleet = {
+          id: created.fleet.id,
+          fleet_name: created.fleet.name,
+          formation: created.fleet.formation,
+          ship_count: 1,
+        };
+      }
+
+      const result = await fleetApi.engage(token, target.id, attackingFleet.id);
+      setFeedback({ message: result.message, isError: false });
+      void refreshFleetData(["fleets", "engagements"]).catch((refreshError: unknown) => {
+        console.error("Engagement started but fleet status could not be refreshed:", refreshError);
+        setFeedback({
+          message: `${result.message} Fleet status could not be refreshed: ${getErrorMessage(refreshError)}`,
+          isError: true,
+        });
+      });
     } catch (error) {
-      console.error("Error scanning nearby players:", error);
+      console.error("Error engaging nearby player:", error);
       setFeedback({ message: getErrorMessage(error), isError: true });
     } finally {
-      setScanActive(false);
+      setEngagingPlayerId(null);
     }
   };
 
@@ -278,7 +360,7 @@ export function FleetManagement() {
   );
 
   return (
-    <div className="fleet-management">
+    <div className={`fleet-management${windowMode ? ` fleet-management--window fleet-management--window-${windowMode}` : ""}`}>
       <div className="fleet-management__header">
         <div className="fleet-management__title">⚔️ Fleet Command Center</div>
         <div className="fleet-management__quick-stats">
@@ -386,7 +468,10 @@ export function FleetManagement() {
               </button>
               <button
                 className="fleet-management__action-btn"
-                onClick={() => setActiveTab("scanner")}
+                onClick={() => {
+                  setActiveTab("scanner");
+                  onWindowModeChange?.("scanner");
+                }}
               >
                 🔍 Scan
               </button>
@@ -395,12 +480,6 @@ export function FleetManagement() {
                 onClick={() => setActiveTab("engagements")}
               >
                 💥 Battle
-              </button>
-              <button
-                className="fleet-management__action-btn"
-                onClick={() => setActiveTab("mining")}
-              >
-                ⛏️ Mining
               </button>
             </div>
           </div>
@@ -447,8 +526,13 @@ export function FleetManagement() {
                         <span>{target.distance.toFixed(1)}u</span>
                         <span>{target.ship_count} ships</span>
                       </div>
-                      <button className="fleet-management__engage-btn">
-                        ENGAGE
+                      <button
+                        className="fleet-management__engage-btn"
+                        type="button"
+                        onClick={() => void handleEngage(target)}
+                        disabled={engagingPlayerId !== null}
+                      >
+                        {engagingPlayerId === target.id ? "ENGAGING..." : "ENGAGE"}
                       </button>
                     </div>
                   );
@@ -460,7 +544,7 @@ export function FleetManagement() {
                 )}
               </div>
             ) : (
-              <div className="fleet-management__empty">No targets</div>
+              <div className="fleet-management__empty">Player contacts are unavailable until alliances or groups are implemented.</div>
             )}
           </div>
 
@@ -474,12 +558,23 @@ export function FleetManagement() {
                   <span>Class:</span>
                   <span>{selectedShip.class_name ?? "Unknown"}</span>
                 </div>
-                {selectedShip.mining_tool && (
-                  <div className="fleet-management__detail-row">
-                    <span>Mining tool:</span>
-                    <span>{selectedShip.mining_tool === "laser_cutter" ? "Laser cutter" : selectedShip.mining_tool}</span>
-                  </div>
+                <div className="fleet-management__panel-subtitle">Equipment slots</div>
+                <div className="fleet-management__detail-row">
+                  <span>Mining:</span>
+                  <span>{selectedShip.mining_tool === "laser_cutter" ? "Laser cutter" : selectedShip.mining_tool || "Empty"}</span>
+                </div>
+                {(Boolean(selectedShip.laser_cutter_owned) || selectedShip.mining_tool === "laser_cutter") && (
+                  <button
+                    type="button"
+                    className="fleet-management__action-btn"
+                    disabled={refittingShip || !["docked", "idle"].includes(selectedShip.status)}
+                    onClick={() => void handleMiningTool()}
+                  >
+                    {refittingShip ? "Refitting..." : selectedShip.mining_tool === "laser_cutter" ? "Remove laser cutter" : "Equip laser cutter"}
+                  </button>
                 )}
+                <div className="fleet-management__detail-row"><span>Weapon:</span><span>Empty · future items</span></div>
+                <div className="fleet-management__detail-row"><span>Utility:</span><span>Empty · future items</span></div>
                 <div className="fleet-management__detail-row">
                   <span>Position:</span>
                   <span>
@@ -562,67 +657,6 @@ export function FleetManagement() {
         </div>
 
         <div className="fleet-management__right">
-          {activeTab === "mining" && (
-            <div className="fleet-management__panel fleet-management__mining-panel">
-              <div className="fleet-management__panel-title">⛏️ Homeworld Mining</div>
-              {mining ? (
-                <>
-                  <div className="fleet-management__detail-row">
-                    <span>Planet:</span>
-                    <strong>{mining.planetName}</strong>
-                  </div>
-                  <div className="fleet-management__detail-row">
-                    <span>Ore:</span>
-                    <strong>{mining.resource} Ore</strong>
-                  </div>
-                  <div className="fleet-management__detail-row">
-                    <span>Workers:</span>
-                    <strong>{mining.workersAssigned} / {mining.workersAvailable} assigned</strong>
-                  </div>
-                  <div className="fleet-management__detail-row">
-                    <span>Mined:</span>
-                    <strong>{mining.oreMined.toLocaleString()} {mining.resource} Ore</strong>
-                  </div>
-                  <div className="fleet-management__detail-row">
-                    <span>Production:</span>
-                    <strong>{mining.orePerCycle} ore / {mining.cycleSeconds}s</strong>
-                  </div>
-                  <label className="fleet-management__worker-label" htmlFor="homeworld-mining-workers">
-                    Workers to assign (up to {mining.workersAvailable})
-                  </label>
-                  <input
-                    id="homeworld-mining-workers"
-                    className="fleet-management__input-compact"
-                    type="number"
-                    min="0"
-                    max={mining.workersAvailable}
-                    step="1"
-                    value={workerAssignment}
-                    onChange={(event) => setWorkerAssignment(event.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="fleet-management__assign-workers-btn"
-                    disabled={updatingWorkers || (!mining.cutterAvailable && Number(workerAssignment) > mining.workersAssigned)}
-                    onClick={handleWorkerAssignment}
-                  >
-                    {updatingWorkers ? "ASSIGNING..." : "ASSIGN WORKERS"}
-                  </button>
-                  {!mining.cutterAvailable && (
-                    <p className="fleet-management__mining-warning">
-                      Dock the starting Frigate with its laser cutter at this planet to begin production.
-                    </p>
-                  )}
-                  <p className="fleet-management__mining-note">
-                    Each assigned worker produces 1 ore every 10 game-seconds. Workers can be unassigned at any time.
-                  </p>
-                </>
-              ) : (
-                <div className="fleet-management__empty">Loading homeworld mining status...</div>
-              )}
-            </div>
-          )}
-
           {activeTab === "builder" && (
             <div className="fleet-management__panel">
               <div className="fleet-management__panel-title">🔧 Build Ship</div>
@@ -694,7 +728,7 @@ export function FleetManagement() {
             </div>
           )}
 
-          {activeTab !== "builder" && activeTab !== "engagements" && activeTab !== "mining" && (
+          {activeTab !== "builder" && activeTab !== "engagements" && (
             <div className="fleet-management__panel">
               <div className="fleet-management__panel-title">
                 ⚔️ Formations ({fleets.length})

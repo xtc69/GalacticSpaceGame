@@ -1,0 +1,95 @@
+.mining-cycle {
+  overflow: hidden;
+  border: 1px solid rgba(115, 211, 208, .2);
+  background: rgba(4, 15, 24, .76);
+}
+
+.mining-cycle__scene {
+  height: 112px;
+  overflow: hidden;
+  background: #08131d;
+}
+
+.mining-cycle__scene svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mining-cycle__beam {
+  opacity: .15;
+}
+
+.mining-cycle__beam-glow {
+  opacity: .2;
+}
+
+.mining-cycle--active .mining-cycle__beam {
+  animation: mining-beam-pulse 1.8s ease-in-out infinite alternate;
+}
+
+.mining-cycle--active .mining-cycle__beam-glow {
+  animation: mining-beam-glow 2.4s ease-in-out infinite alternate;
+}
+
+.mining-cycle__meter {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px 10px;
+}
+
+.mining-cycle__meter-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #83b8b8;
+  font: 700 8px ui-monospace, monospace;
+  letter-spacing: .45px;
+}
+
+.mining-cycle__meter-label strong {
+  color: #e4f3ef;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.mining-cycle__track {
+  height: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(115, 211, 208, .25);
+  background: #071018;
+}
+
+.mining-cycle__track span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  transform: scaleX(0);
+  transform-origin: left center;
+  background: linear-gradient(90deg, #36a99d, #9be6b0);
+  box-shadow: 0 0 10px rgba(115, 211, 208, .42);
+  will-change: transform;
+}
+
+.mining-cycle__meter small {
+  color: #779198;
+  font-size: 8px;
+}
+
+@keyframes mining-beam-pulse {
+  from { opacity: .55; }
+  to { opacity: .9; }
+}
+
+@keyframes mining-beam-glow {
+  from { opacity: .15; }
+  to { opacity: .3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mining-cycle--active .mining-cycle__beam,
+  .mining-cycle--active .mining-cycle__beam-glow { animation: none; opacity: .8; }
+  .mining-cycle__track span { transition: none; }
+}

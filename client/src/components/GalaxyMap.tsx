@@ -1,9 +1,43 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { HomePlanet, NearbyPlayer, Player, Ship } from "../api/client";
-import type { MapHotkeyAction, MapHotkeys } from "./mapHotkeys";
-import { createGalaxies, GALAXY_COUNT, PLANET_TYPES, type Galaxy, type GalaxyType } from "./galaxyData";
+import {
+  api,
+  fleetApi,
+  type HomePlanet,
+  type HomeworldMiningStatus,
+  type NearbyPlayer,
+  type MiningLocation,
+  type FleetUpdate,
+  type Ship,
+} from "../api/client";
+import { subscribeSocket } from "../api/socket";
+import type { Socket } from "socket.io-client";
+import { HOTBAR_ITEMS, type HotbarAction, type MapHotkeys } from "./mapHotkeys";
+import {
+  createGalaxies,
+  getGalaxyChartPosition,
+  getPlanetBuildingSlots,
+  getPlanetOreReserve,
+  getPlanetSecurityTier,
+  getWeatherColor,
+  GALAXY_TYPE_DETAILS,
+  type Galaxy,
+  type GalaxyType,
+  type PlanetResourceRarity,
+  type PlanetSecurityTier,
+} from "./galaxyData";
+import { filterMapGalaxies, filterMapPlanets, unexploredMapGalaxies, type SystemSurvey } from "./mapFilters";
 import { PlanetCommandPanel } from "./PlanetCommandPanel";
+import { PlanetMiningView } from "./PlanetMiningView";
+import { MapResults } from "./MapResults";
+import type { WindowLayout } from "./windowLayout";
+import { useOutsidePointerDown } from "./useOutsidePointerDown";
+import { useEscapeWindow } from "./escapeWindows";
+import { DEFAULT_MAP_VIEWPORT, GALAXY_MAP_HALF_EXTENT, GALAXY_MIN_ZOOM, MAX_ZOOM, centerMapOn, mapPosition, panMap, zoomMap, type MapViewport } from "./mapViewport";
+import { getGalaxyIndexViewport, getShipMapRoute, getShipProgress, getShipViewTransition } from "./shipMap";
+import { ShipFuelBar, ShipMapMarker, TravelEta } from "./ShipMapMarker";
+import { ShipWindow } from "./ShipWindow";
+import { InventoryPanel } from "./InventoryPanel";
 import "./GalaxyMap.css";
 
 export interface Planet {
@@ -11,10 +45,13 @@ export interface Planet {
   name: string;
   x: number;
   y: number;
-  type: GalaxyType;
+  type: GalaxyType | "unknown";
   resource: string;
+  resourceRarity: PlanetResourceRarity;
   level: number;
   zoneLevel: number;
+  systemLevel: number;
+  securityTier: PlanetSecurityTier | "unknown";
   environment: string;
   weather: string;
   population: number;
@@ -32,17 +69,35 @@ interface GalaxyMapProps {
   onScanThreats: () => Promise<NearbyPlayer[]>;
   hotkeys: MapHotkeys;
   commandDeckHost: HTMLElement | null;
-  player: Player | null;
+  miningStatus: HomeworldMiningStatus | null;
+  miningStatusError: string | null;
   homePlanet: HomePlanet | null;
+  discoveredGalaxyIds: number[];
+  surveyedGalaxyIds: number[];
+  explorationError: string | null;
   token: string | null;
+  planetWindowLayout: WindowLayout;
+  onPlanetWindowLayoutChange: (layout: WindowLayout) => void;
   onFleetUpdated: () => Promise<void>;
-  controlsEnabled?: boolean;
-  showControlsTips?: boolean;
+  planetWindowPinned: boolean;
+  onTogglePlanetWindowPin: () => void;
+  controlsEnabled: boolean;
+  isAdmin: boolean;
+  adminMode: boolean;
+  fogEnabled: boolean;
+  showGalaxyIndexRequest: number;
+  isActive: boolean;
+  inventoryOpen: boolean;
+  onInventory: () => void;
+  fleetToolWindow: "fleet" | "scanner" | null;
+  onFleetToolWindowChange: (window: "fleet" | "scanner") => void;
+  hotbarOrder: HotbarAction[];
+  mineHotbarRequest: number;
+  zoomRequest: { sequence: number; direction: 1 | -1 } | null;
 }
 
 const PLANETS_PER_GALAXY = 10;
-const ZONE_LABELS = ["Safe", "Low Risk", "Risky", "Hostile", "Lose Everything"] as const;
-const ENVIRONMENTS = ["Terra", "Ocean", "Volcanic", "Desert", "Ice", "Toxic"] as const;
+const ENVIRONMENTS = ["Terra", "Ocean", "Volcanic", "Desert", "Ice", "Toxic"];
 const WEATHER_TYPES = [
   "Clear skies",
   "Electromagnetic storms",
@@ -50,41 +105,66 @@ const WEATHER_TYPES = [
   "Ashfall",
   "Blizzards",
   "Cyclone bands",
-] as const;
-
-function getZoneLabel(level: number) {
-  return ZONE_LABELS[level - 1] ?? "Unknown";
+];
+const MINERAL_RARITIES: Record<string, PlanetResourceRarity> = {
+  Titanium: "common",
+  "Helium-3": "uncommon",
+  Crystals: "rare",
+  "Dark matter": "very rare",
+};
+const SURVEY_TYPES = ["mining", "forge", "archive", "frontier"] as const;
+type MineralMap = Map<string, {
+  galaxyId: number;
+  x: number;
+  y: number;
+  name: string;
+  resource: string;
+  planetType: HomePlanet["type"];
+  tier: HomePlanet["tier"];
+  galaxyType: HomePlanet["type"];
+}>;
+function mineralKey(galaxyId: number, planetNumber: number) {
+  return `${galaxyId}:${planetNumber}`;
 }
-const RESOURCES = ["Titanium", "Helium-3", "Crystals", "Dark matter"];
 
-function createPlanets(galaxyId: number, homePlanet: HomePlanet | null): Planet[] {
-  return Array.from({ length: PLANETS_PER_GALAXY }, (_, index) => {
-    const angle = index * 2.39996;
-    const radius = 12 + ((index * 11) % 29);
-    const seed = (galaxyId - 1) * 10 + index;
-    const planetSeed = (Math.imul(galaxyId, 31) + index * 17) >>> 0;
-    const controlled = galaxyId === homePlanet?.galaxyId
-      && index + 1 === homePlanet.planetNumber;
-    const hasOre = planetSeed % 4 !== 0;
+function createPlanets(galaxy: Galaxy, homePlanet: HomePlanet | null, minerals: MineralMap | null): Planet[] {
+  return Array.from({ length: PLANETS_PER_GALAXY }, (_, index): Planet | null => {
+    const planetNumber = index + 1;
+    const seed = (galaxy.id - 1) * PLANETS_PER_GALAXY + index;
+    const slots = getPlanetBuildingSlots(galaxy.id, planetNumber);
+    const resourceHash = (Math.imul(galaxy.id, 31) + index * 17) >>> 0;
+    const controlled = galaxy.id === homePlanet?.galaxyId
+      && planetNumber === homePlanet.planetNumber;
+    const surveyedPlanet = minerals?.get(mineralKey(galaxy.id, planetNumber));
+    const position = surveyedPlanet ?? (controlled ? homePlanet : null);
+    if (!position) return null;
+    const securityTier = surveyedPlanet?.tier
+      ?? (controlled ? homePlanet.tier : "unknown");
+    const zoneTier = securityTier === "unknown" ? getPlanetSecurityTier(galaxy.id, planetNumber) : securityTier;
+    const resource = surveyedPlanet?.resource
+      ?? (controlled ? homePlanet.resource : "Unavailable");
     return {
-      id: index + 1,
-      name: `Planet ${String(index + 1).padStart(2, "0")}`,
-      x: 50 + Math.cos(angle) * radius,
-      y: 50 + Math.sin(angle) * radius * 0.72,
-      type: PLANET_TYPES[seed % PLANET_TYPES.length],
-      resource: RESOURCES[seed % RESOURCES.length],
+      id: planetNumber,
+      name: surveyedPlanet?.name ?? (controlled ? homePlanet.name : `Planet ${String(planetNumber).padStart(2, "0")}`),
+      x: position.x,
+      y: position.y,
+      type: surveyedPlanet?.planetType ?? (controlled ? homePlanet.type : "unknown"),
+      resource,
+      resourceRarity: MINERAL_RARITIES[resource] ?? "unknown",
       level: (seed % 5) + 1,
-      zoneLevel: controlled ? 1 : (planetSeed % 5) + 1,
-      environment: ENVIRONMENTS[planetSeed % ENVIRONMENTS.length],
-      weather: WEATHER_TYPES[(planetSeed >>> 4) % WEATHER_TYPES.length],
-      population: 12000 + (planetSeed % 988000),
-      buildingSlots: 6 + (planetSeed % 7),
-      usedSlots: planetSeed % 5,
-      oreReserve: hasOre ? 25000 + ((planetSeed >>> 6) % 975000) : 0,
+      zoneLevel: zoneTier === "hardcore" ? 5 : zoneTier === "medium" ? 3 : 1,
+      systemLevel: galaxy.systemLevel,
+      securityTier,
+      environment: ENVIRONMENTS[resourceHash % ENVIRONMENTS.length],
+      weather: WEATHER_TYPES[(resourceHash >>> 4) % WEATHER_TYPES.length],
+      population: 12_000 + (resourceHash % 988_000),
+      buildingSlots: slots.capacity,
+      usedSlots: resourceHash % 5,
+      oreReserve: resourceHash % 6 === 0 ? 0 : getPlanetOreReserve(galaxy.id, planetNumber),
       controlled,
       activity: seed % 7 === 0 ? "PvP" : seed % 3 === 0 ? "PvE / PvP" : "PvE",
     };
-  });
+  }).filter((planet): planet is Planet => planet !== null);
 }
 
 export function GalaxyMap({
@@ -94,946 +174,916 @@ export function GalaxyMap({
   onScanThreats,
   hotkeys,
   commandDeckHost,
-  player,
+  miningStatus,
+  miningStatusError,
   homePlanet,
+  discoveredGalaxyIds,
+  surveyedGalaxyIds,
+  explorationError,
   token,
+  planetWindowLayout,
+  onPlanetWindowLayoutChange,
   onFleetUpdated,
-  controlsEnabled = true,
-  showControlsTips = true,
+  planetWindowPinned,
+  onTogglePlanetWindowPin,
+  controlsEnabled,
+  isAdmin,
+  adminMode,
+  fogEnabled,
+  showGalaxyIndexRequest,
+  isActive,
+  inventoryOpen,
+  onInventory,
+  fleetToolWindow,
+  onFleetToolWindowChange,
+  hotbarOrder,
+  mineHotbarRequest,
+  zoomRequest,
 }: GalaxyMapProps) {
-  const homeGalaxyId = homePlanet?.galaxyId ?? null;
-  const galaxies = useMemo(() => createGalaxies(homeGalaxyId), [homeGalaxyId]);
-  const [selectedGalaxy, setSelectedGalaxy] = useState<Galaxy | null>(null);
-  const selectedGalaxyDistrict = selectedGalaxy
-    ? selectedGalaxy.zoneLevel
-    : null;
-  const planets = useMemo(
-    () => selectedGalaxy ? createPlanets(selectedGalaxy.id, homePlanet) : [],
-    [selectedGalaxy, homePlanet],
+  const galaxies = useMemo(
+    () => createGalaxies(homePlanet?.galaxyId ?? null, new Date(), true)
+      .map((galaxy) => ({ ...galaxy, ...getGalaxyChartPosition(galaxy.id) })),
+    [homePlanet?.galaxyId],
   );
-  const [selectedPlanet, setSelectedPlanet] = useState<Planet | null>(null);
-  const [selectedLaneId, setSelectedLaneId] = useState<string | null>(null);
-  const [miningTrapLanes, setMiningTrapLanes] = useState<string[]>([]);
-  const [flightControlsOpen, setFlightControlsOpen] = useState(true);
-  const [shipTransit, setShipTransit] = useState<{
-    shipId: string;
-    routeIndices: number[];
-    legIndex: number;
-    distanceCentimeters: number;
-    shipName: string;
-  } | null>(null);
-  const [shipTravelledCentimeters, setShipTravelledCentimeters] = useState(0);
-  const travelledCentimetersRef = useRef(0);
-  const [arrivalPlanetId, setArrivalPlanetId] = useState<number | null>(null);
-  const [threatScanResults, setThreatScanResults] = useState<NearbyPlayer[] | null>(null);
-  const [threatScanError, setThreatScanError] = useState<string | null>(null);
-  const [scanningThreats, setScanningThreats] = useState(false);
-  const [activeFlightSystem, setActiveFlightSystem] = useState<
-    "flight" | "mining" | "cargo" | "inventory" | "design"
-  >("flight");
-  const [targetedMarkerId, setTargetedMarkerId] = useState<string | null>(null);
-  const [shipPositions, setShipPositions] = useState<Record<string, number>>({});
-  const [notice, setNotice] = useState("Sector map synchronized");
-  const [rotation, setRotation] = useState({ x: 14, y: -18 });
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [dragStart, setDragStart] = useState<{
-    x: number;
-    y: number;
-    rotationX: number;
-    rotationY: number;
-    panX: number;
-    panY: number;
-    mode: "orbit" | "pan";
-  } | null>(null);
-
-  const selectedShip = ships.find((ship) => ship.id === selectedShipId) ?? ships[0];
-  const travelLanes = selectedGalaxy
-    ? planets.map((planet, index) => {
-      const nextPlanet = planets[(index + 1) % planets.length];
-      return { id: `${planet.id}-${nextPlanet.id}`, from: planet, to: nextPlanet };
-    })
-    : [];
-  const selectedLane = travelLanes.find((lane) => lane.id === selectedLaneId) ?? null;
-  const transitShip = ships.find((ship) => ship.id === shipTransit?.shipId) ?? null;
-  const mapShip = shipTransit ? transitShip : selectedShip;
-  const shipTransitActive = Boolean(shipTransit && transitShip);
-  const shipTransitFrom = shipTransit
-    ? planets[shipTransit.routeIndices[shipTransit.legIndex]]
-    : null;
-  const shipTransitTo = shipTransit
-    ? planets[shipTransit.routeIndices[shipTransit.legIndex + 1]]
-    : null;
-  const travelProgress = shipTransitActive && shipTransit
-    ? Math.min(1, shipTravelledCentimeters / shipTransit.distanceCentimeters)
-    : 0;
-  const shipPosition = selectedGalaxy && mapShip
-    ? shipTransitActive && shipTransitFrom && shipTransitTo
-      ? {
-        ...shipTransitFrom,
-        x: shipTransitFrom.x + (shipTransitTo.x - shipTransitFrom.x) * travelProgress,
-        y: shipTransitFrom.y + (shipTransitTo.y - shipTransitFrom.y) * travelProgress,
+  const discoveredIds = useMemo(() => new Set(discoveredGalaxyIds), [discoveredGalaxyIds]);
+  const surveyedIds = useMemo(() => new Set(surveyedGalaxyIds), [surveyedGalaxyIds]);
+  const [minerals, setMinerals] = useState<MineralMap | null>(null);
+  const [mineralsError, setMineralsError] = useState<string | null>(null);
+  const surveyedKey = surveyedGalaxyIds.join(",");
+  useEffect(() => {
+    if (!token) {
+      setMinerals(null);
+      setMineralsError(null);
+      return;
+    }
+    let cancelled = false;
+    setMinerals(null);
+    setMineralsError(null);
+    api.surveyedMinerals(token).then((result) => {
+      if (!cancelled) {
+        setMinerals(new Map(result.map((entry) => [mineralKey(entry.galaxyId, entry.planetNumber), entry])));
       }
-      : planets[shipPositions[mapShip.id] ?? planets.findIndex((planet) => planet.name === mapShip.location)] ?? planets[0]
+    }).catch((error: unknown) => {
+      if (!cancelled) {
+        console.error("Failed to load surveyed minerals:", error);
+        setMineralsError(error instanceof Error ? error.message : "Unable to load surveyed minerals.");
+      }
+    });
+    return () => { cancelled = true; };
+  }, [token, surveyedKey, homePlanet?.id]);
+  const [showExplored, setShowExplored] = useState(true);
+  const [showUnexplored, setShowUnexplored] = useState(true);
+  const [oreFilter, setOreFilter] = useState("all");
+  const [galaxyTypeFilter, setGalaxyTypeFilter] = useState<GalaxyType | "all">("all");
+  const [planetTypeFilter, setPlanetTypeFilter] = useState<GalaxyType | "all">("all");
+  const [securityFilter, setSecurityFilter] = useState<PlanetSecurityTier | "all">("all");
+  const [mapSearch, setMapSearch] = useState("");
+  const [farmingOpen, setFarmingOpen] = useState(false);
+  const farmingDrawerRef = useRef<HTMLElement | null>(null);
+  useOutsidePointerDown(farmingDrawerRef, farmingOpen, () => {
+    setFarmingOpen(false);
+  });
+  useEscapeWindow(farmingOpen, 30, () => {
+    setFarmingOpen(false);
+  });
+  const [miningData, setMiningData] = useState<{ key: string; location: MiningLocation; sampledAt: number } | null>(null);
+  const [miningError, setMiningError] = useState<string | null>(null);
+  const [miningWorking, setMiningWorking] = useState(false);
+  const [miningRefresh, setMiningRefresh] = useState(0);
+  const selectedShip = ships.find((ship) => ship.id === selectedShipId) ?? ships[0];
+  const [selectedGalaxy, setSelectedGalaxy] = useState<Galaxy | null>(null);
+  const [sitePlanet, setSitePlanet] = useState<Planet | null>(null);
+  const [lastGalaxyId, setLastGalaxyId] = useState<number | null>(null);
+  const [lastPlanet, setLastPlanet] = useState<{ galaxyId: number; planetId: number } | null>(null);
+  const [viewport, setViewport] = useState(DEFAULT_MAP_VIEWPORT);
+  const minZoom = selectedGalaxy ? 1 : GALAXY_MIN_ZOOM;
+  const halfExtent = selectedGalaxy ? 50 : GALAXY_MAP_HALF_EXTENT;
+  const mapRef = useRef<HTMLElement | null>(null);
+  const inventoryPanelRef = useRef<HTMLElement | null>(null);
+  useOutsidePointerDown(inventoryPanelRef, inventoryOpen, onInventory, ".galaxy-command-bar, .topnav__inventory");
+  const dragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const handledZoomRequest = useRef(0);
+  const handledGalaxyIndexRequest = useRef(0);
+  const initialGalaxyFocus = useRef<{ homeId: number; awaitingShip: boolean; viewport: MapViewport } | null>(null);
+  useEffect(() => {
+    if (!homePlanet) {
+      initialGalaxyFocus.current = null;
+      return;
+    }
+    const focus = initialGalaxyFocus.current;
+    const home = galaxies.find((galaxy) => galaxy.id === homePlanet.galaxyId);
+    if (!focus || focus.homeId !== homePlanet.galaxyId) {
+      const initialViewport = getGalaxyIndexViewport(selectedShip, galaxies, home, performance.now());
+      initialGalaxyFocus.current = { homeId: homePlanet.galaxyId, awaitingShip: !selectedShip, viewport: initialViewport };
+      if (!selectedGalaxy) setViewport(initialViewport);
+    } else if (focus.awaitingShip && selectedShip) {
+      focus.awaitingShip = false;
+      if (!selectedGalaxy) {
+        const shipViewport = getGalaxyIndexViewport(selectedShip, galaxies, home, performance.now());
+        setViewport((current) => current.zoom === focus.viewport.zoom && current.x === focus.viewport.x && current.y === focus.viewport.y
+          ? shipViewport : current);
+      }
+    }
+  }, [galaxies, homePlanet, selectedGalaxy, selectedShip]);
+  useEffect(() => {
+    if (!zoomRequest || zoomRequest.sequence <= handledZoomRequest.current) return;
+    handledZoomRequest.current = zoomRequest.sequence;
+    if (!controlsEnabled || sitePlanet) return;
+    setViewport((current) => zoomMap(current, zoomRequest.direction === 1 ? 1.25 : 1 / 1.25, 50, 50, minZoom, halfExtent));
+  }, [zoomRequest, controlsEnabled, sitePlanet, minZoom, halfExtent]);
+  useEffect(() => {
+    const element = mapRef.current;
+    if (!element || !controlsEnabled || sitePlanet) return;
+    function onWheel(event: WheelEvent) {
+      if (event.ctrlKey || event.metaKey || !(event.target instanceof Element) || !event.target.closest(".galaxy-map__planets")) return;
+      event.preventDefault();
+      const bounds = element!.getBoundingClientRect();
+      const x = ((event.clientX - bounds.left) / bounds.width) * 100;
+      const y = ((event.clientY - bounds.top) / bounds.height) * 100;
+      setViewport((current) => zoomMap(current, event.deltaY < 0 ? 1.25 : 1 / 1.25, x, y, minZoom, halfExtent));
+    }
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, [controlsEnabled, sitePlanet, minZoom, halfExtent]);
+  const planets = useMemo(
+    () => selectedGalaxy ? createPlanets(selectedGalaxy, homePlanet, minerals) : [],
+    [selectedGalaxy, homePlanet, minerals],
+  );
+  const visiblePlanets = useMemo(
+    () => planets.filter((planet) => (
+      planet.controlled || (surveyedIds.has(selectedGalaxy?.id ?? -1)
+        && minerals?.has(mineralKey(selectedGalaxy?.id ?? -1, planet.id)))
+    )),
+    [planets, selectedGalaxy?.id, surveyedIds, minerals],
+  );
+  const surveys = useMemo(() => {
+    const result = new Map<number, SystemSurvey>();
+    for (const planet of minerals?.values() ?? []) {
+      let survey = result.get(planet.galaxyId);
+      if (!survey) {
+        survey = { type: planet.galaxyType, planets: [] };
+        result.set(planet.galaxyId, survey);
+      }
+      survey.type = planet.galaxyType;
+      survey.planets.push({ name: planet.name, resource: planet.resource, type: planet.planetType, securityTier: planet.tier });
+    }
+    if (homePlanet && !minerals?.has(mineralKey(homePlanet.galaxyId, homePlanet.planetNumber))) {
+      let survey = result.get(homePlanet.galaxyId);
+      if (!survey) {
+        survey = { type: null, planets: [] };
+        result.set(homePlanet.galaxyId, survey);
+      }
+      survey.planets.push({ name: homePlanet.name, resource: homePlanet.resource, type: homePlanet.type, securityTier: homePlanet.tier });
+    }
+    return result;
+  }, [homePlanet, minerals]);
+  const filteredGalaxies = useMemo(
+    () => filterMapGalaxies(galaxies, discoveredIds, surveys, showExplored, galaxyTypeFilter, oreFilter, planetTypeFilter, securityFilter, mapSearch),
+    [galaxies, discoveredIds, surveys, showExplored, galaxyTypeFilter, oreFilter, planetTypeFilter, securityFilter, mapSearch],
+  );
+  const unexploredSignals = useMemo(
+    () => unexploredMapGalaxies(galaxies, discoveredIds),
+    [galaxies, discoveredIds],
+  );
+  const showSignals = showUnexplored && galaxyTypeFilter === "all" && oreFilter === "all"
+    && planetTypeFilter === "all" && securityFilter === "all" && !mapSearch.trim();
+  const filteredPlanets = filterMapPlanets(visiblePlanets, oreFilter, planetTypeFilter, securityFilter, mapSearch);
+  const miningShipId = selectedShip?.id;
+  const miningKey = `${miningShipId ?? ""}:${selectedShip?.locationPlanetId ?? ""}:${selectedShip?.status ?? ""}`;
+  const miningLocation = miningData?.key === miningKey ? miningData.location : null;
+  const siteShipAtPlanet = Boolean(sitePlanet && selectedGalaxy && selectedShip
+    && selectedShip.locationGalaxyId === selectedGalaxy.id
+    && selectedShip.locationPlanetNumber === sitePlanet.id
+    && ["docked", "idle"].includes(selectedShip.status));
+  const miningVisible = isActive && siteShipAtPlanet;
+  useEffect(() => {
+    if (!miningVisible || !miningShipId) {
+      setMiningError(null);
+      return;
+    }
+    if (!token) {
+      setMiningData(null);
+      setMiningError("Sign in to load local mining contacts.");
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    let pending = false;
+    let lastStartedAt = 0;
+    let refreshTimer: number | undefined;
+    let lastMultiplier: number | undefined;
+    let subscribedSocket: Socket | null = null;
+    setMiningData(null);
+    setMiningError(null);
+    const queueRefresh = () => {
+      if (cancelled || document.hidden) return;
+      pending = true;
+      if (inFlight || refreshTimer !== undefined) return;
+      const delay = Math.max(0, lastStartedAt + 1000 - Date.now());
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        pending = false;
+        void refresh();
+      }, delay);
+    };
+    const refresh = async () => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      lastStartedAt = Date.now();
+      try {
+        const status = await api.miningLocation(token, miningShipId);
+        if (!cancelled) {
+          lastMultiplier = status.miningCycle?.timeMultiplier;
+          setMiningData({ key: miningKey, location: status, sampledAt: performance.now() });
+          setMiningError(null);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          console.error("Failed to load local mining contacts:", error);
+          setMiningData(null);
+          setMiningError(error instanceof Error ? error.message : "Unable to load local mining contacts.");
+        }
+      } finally {
+        inFlight = false;
+        if (pending && !cancelled) queueRefresh();
+      }
+    };
+    const onFleetUpdate = (update: FleetUpdate) => {
+      if (update.resources.includes("mining")) queueRefresh();
+    };
+    const onSimulationStatus = (status: { timeMultiplier: number }) => {
+      if (lastMultiplier !== undefined && status.timeMultiplier !== lastMultiplier) queueRefresh();
+    };
+    const onSocketChange = (socket: Socket | null) => {
+      if (subscribedSocket) {
+        subscribedSocket.off("fleet:update", onFleetUpdate);
+        subscribedSocket.off("simulation:status", onSimulationStatus);
+        subscribedSocket.off("connect", queueRefresh);
+      }
+      subscribedSocket = socket;
+      if (socket) {
+        socket.on("fleet:update", onFleetUpdate);
+        socket.on("simulation:status", onSimulationStatus);
+        socket.on("connect", queueRefresh);
+      }
+    };
+    void refresh();
+    const unsubscribe = subscribeSocket(onSocketChange);
+    const interval = window.setInterval(queueRefresh, 15_000);
+    const onVisibilityChange = () => { if (!document.hidden) queueRefresh(); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      unsubscribe();
+      onSocketChange(null);
+    };
+  }, [miningVisible, miningShipId, miningKey, token, miningRefresh]);
+  async function updateMining(action: "scan" | "select" | "stop", rockId?: number) {
+    if (!token || !miningShipId || miningWorking) return;
+    setMiningWorking(true);
+    setMiningError(null);
+    try {
+      if (action === "scan") await api.scanPlanetRocks(token, miningShipId);
+      else if (action === "stop") await api.stopMining(token, miningShipId);
+      else if (rockId !== undefined) await api.selectMiningRock(token, miningShipId, rockId);
+      else throw new Error("Choose a rock to mine.");
+      setMiningRefresh((current) => current + 1);
+    } catch (error) {
+      console.error("Mining action failed:", error);
+      setMiningError(error instanceof Error ? error.message : "Unable to update mining.");
+    } finally {
+      setMiningWorking(false);
+    }
+  }
+  const [selectedPlanet, setSelectedPlanet] = useState<Planet | null>(null);
+  useEffect(() => {
+    if (selectedGalaxy) setLastGalaxyId(selectedGalaxy.id);
+    const planet = selectedPlanet ?? sitePlanet;
+    if (selectedGalaxy && planet) setLastPlanet({ galaxyId: selectedGalaxy.id, planetId: planet.id });
+  }, [selectedGalaxy, selectedPlanet, sitePlanet]);
+  useEffect(() => {
+    setLastGalaxyId(null);
+    setLastPlanet(null);
+  }, [token]);
+  const navigationGalaxyId = selectedGalaxy?.id ?? lastGalaxyId;
+  const navigationGalaxy = galaxies.find((galaxy) => galaxy.id === navigationGalaxyId
+    && (galaxy.controlled || discoveredIds.has(galaxy.id))) ?? null;
+  const navigationPlanetId = (selectedPlanet ?? sitePlanet)?.id
+    ?? (lastPlanet && lastPlanet.galaxyId === navigationGalaxy?.id ? lastPlanet.planetId : null);
+  const navigationPlanet = navigationGalaxy && navigationPlanetId !== null
+    && ((surveyedIds.has(navigationGalaxy.id) && minerals?.has(mineralKey(navigationGalaxy.id, navigationPlanetId)))
+      || (homePlanet?.galaxyId === navigationGalaxy.id && homePlanet.planetNumber === navigationPlanetId))
+    ? createPlanets(navigationGalaxy, homePlanet, minerals).find((planet) => planet.id === navigationPlanetId) ?? null
     : null;
+  const [commandPlanet, setCommandPlanet] = useState<Planet | null>(null);
+  const [commandGalaxy, setCommandGalaxy] = useState<Galaxy | null>(null);
+  const [shipWindowOpen, setShipWindowOpen] = useState(false);
+  const [centerRequest, setCenterRequest] = useState<string | null>(null);
+  const [commandWorking, setCommandWorking] = useState(false);
+  const [commandError, setCommandError] = useState<string | null>(null);
+  const commandRef = useRef<HTMLDivElement | null>(null);
+  const commandOpen = commandPlanet !== null || commandGalaxy !== null;
+  const commandPlanetHasShip = Boolean(commandPlanet && selectedGalaxy && selectedShip
+    && selectedShip.locationGalaxyId === selectedGalaxy.id
+    && selectedShip.locationPlanetNumber === commandPlanet.id
+    && ["docked", "idle"].includes(selectedShip.status));
+  const closeCommand = useCallback(() => { setCommandPlanet(null); setCommandGalaxy(null); }, []);
+  useOutsidePointerDown(commandRef, commandOpen, closeCommand);
+  useEscapeWindow(commandOpen, 35, closeCommand);
+  const [notice, setNotice] = useState("Sector map synchronized");
+  const [departing, setDeparting] = useState<{ shipId: string; galaxyId: number; planetId: number; crossGalaxy: boolean; galaxyViewport: MapViewport } | null>(null);
+  useEscapeWindow(selectedPlanet !== null && !planetWindowPinned, 40, () => setSelectedPlanet(null));
+  const previousShip = useRef<Ship | undefined>(undefined);
+  useEffect(() => {
+    const previous = previousShip.current;
+    previousShip.current = selectedShip;
+    if (!isActive) return;
+    const transition = getShipViewTransition(previous, selectedShip);
+    if (transition === "arrival" && selectedShip?.locationGalaxyId != null && selectedShip.locationPlanetNumber != null) {
+      const galaxy = galaxies.find((entry) => entry.id === selectedShip.locationGalaxyId);
+      if (!galaxy) return;
+      const planet = createPlanets(galaxy, homePlanet, minerals).find((entry) => entry.id === selectedShip.locationPlanetNumber);
+      if (!planet) {
+        previousShip.current = previous;
+        return;
+      }
+      setDeparting(null);
+      setSelectedGalaxy(galaxy);
+      setSitePlanet(planet);
+      setSelectedPlanet(null);
+      setViewport(DEFAULT_MAP_VIEWPORT);
+      setNotice(`${selectedShip.name} arrived at ${planet.name}`);
+    } else if (transition === "departure" && sitePlanet && selectedGalaxy
+      && previous?.locationGalaxyId === selectedGalaxy.id
+      && previous.locationPlanetNumber === sitePlanet.id) {
+      setDeparting({
+        shipId: previous.id,
+        galaxyId: selectedGalaxy.id,
+        planetId: sitePlanet.id,
+        crossGalaxy: Boolean(selectedShip?.movement && selectedShip.movement.destinationGalaxyId !== selectedGalaxy.id),
+        galaxyViewport: getGalaxyIndexViewport(selectedShip, galaxies, selectedGalaxy, performance.now()),
+      });
+      setNotice(`${selectedShip?.name} departed ${sitePlanet.name}`);
+    }
+  }, [selectedShip, isActive, galaxies, homePlanet, minerals, sitePlanet, selectedGalaxy]);
+  useEffect(() => {
+    if (!departing) return;
+    if (sitePlanet?.id !== departing.planetId || selectedGalaxy?.id !== departing.galaxyId
+      || selectedShip?.id !== departing.shipId) {
+      setDeparting(null);
+      return;
+    }
+    const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 800;
+    const timer = window.setTimeout(() => {
+      setSitePlanet(null);
+      setSelectedPlanet(null);
+      if (departing.crossGalaxy) setSelectedGalaxy(null);
+      setViewport(departing.crossGalaxy ? departing.galaxyViewport : DEFAULT_MAP_VIEWPORT);
+      setDeparting(null);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [departing, sitePlanet?.id, selectedGalaxy?.id, selectedShip?.id]);
+  useEffect(() => {
+    setSelectedPlanet((current) => {
+      const updated = planets.find((planet) => planet.id === current?.id);
+      if (!current || !updated || (current.name === updated.name && current.resource === updated.resource
+        && current.resourceRarity === updated.resourceRarity && current.type === updated.type
+        && current.securityTier === updated.securityTier && current.x === updated.x && current.y === updated.y)) return current;
+      return { ...current, name: updated.name, resource: updated.resource, resourceRarity: updated.resourceRarity, type: updated.type, securityTier: updated.securityTier, x: updated.x, y: updated.y };
+    });
+  }, [planets]);
+  useEffect(() => {
+    setSitePlanet((current) => {
+      const updated = planets.find((planet) => planet.id === current?.id);
+      if (!current || !updated || (current.name === updated.name && current.resource === updated.resource
+        && current.resourceRarity === updated.resourceRarity && current.type === updated.type
+        && current.securityTier === updated.securityTier && current.x === updated.x && current.y === updated.y)) return current;
+      return { ...current, name: updated.name, resource: updated.resource, resourceRarity: updated.resourceRarity, type: updated.type, securityTier: updated.securityTier, x: updated.x, y: updated.y };
+    });
+  }, [planets]);
+  const focusMiningTarget = useCallback(() => {
+    if (sitePlanet) {
+      setSelectedPlanet(sitePlanet);
+    } else if (selectedGalaxy && visiblePlanets[0]) {
+      setSelectedPlanet(visiblePlanets[0]);
+    } else if (homePlanet) {
+      const homeGalaxy = galaxies.find((galaxy) => galaxy.id === homePlanet.galaxyId);
+      if (homeGalaxy) {
+        setSelectedGalaxy(homeGalaxy);
+        setSelectedPlanet(createPlanets(homeGalaxy, homePlanet, minerals).find((planet) => planet.id === homePlanet.planetNumber) ?? null);
+      }
+    }
+  }, [galaxies, homePlanet, minerals, selectedGalaxy, sitePlanet, visiblePlanets]);
+  const handledMineRequest = useRef(0);
+  useEffect(() => {
+    if (mineHotbarRequest <= handledMineRequest.current) return;
+    handledMineRequest.current = mineHotbarRequest;
+    focusMiningTarget();
+  }, [focusMiningTarget, mineHotbarRequest]);
+  useEffect(() => {
+    if (showGalaxyIndexRequest <= handledGalaxyIndexRequest.current) return;
+    handledGalaxyIndexRequest.current = showGalaxyIndexRequest;
+    setSelectedGalaxy(null);
+    setSelectedPlanet(null);
+    setSitePlanet(null);
+    setViewport(getGalaxyIndexViewport(selectedShip, galaxies, galaxies.find((galaxy) => galaxy.id === homePlanet?.galaxyId), performance.now()));
+  }, [showGalaxyIndexRequest, galaxies, homePlanet?.galaxyId, selectedShip]);
 
   useEffect(() => {
-    if (!shipTransit || arrivalPlanetId !== null) return;
-    const centimetersPerSecond = 1609.344 * 100 / 3600;
-    const interval = window.setInterval(() => {
-      const travelledCentimeters = Math.min(
-        shipTransit.distanceCentimeters,
-        travelledCentimetersRef.current + 1,
-      );
-      travelledCentimetersRef.current = travelledCentimeters;
-      setShipTravelledCentimeters(travelledCentimeters);
-      if (travelledCentimeters < shipTransit.distanceCentimeters) return;
+    if (!isActive) setSelectedPlanet(null);
+  }, [isActive]);
+  useEffect(() => {
+    setCommandPlanet(null);
+    setCommandError(null);
+    setMapSearch("");
+  }, [selectedGalaxy?.id, isActive, sitePlanet]);
 
-      window.clearInterval(interval);
-      const arrivedIndex = shipTransit.routeIndices[shipTransit.legIndex + 1];
-      const arrivedPlanet = planets[arrivedIndex];
-      if (!arrivedPlanet) return;
-      setShipPositions((positions) => ({
-        ...positions,
-        [shipTransit.shipId]: arrivedIndex,
-      }));
-      setSelectedPlanet(arrivedPlanet);
-      setArrivalPlanetId(arrivedPlanet.id);
-      setThreatScanResults(null);
-      setThreatScanError(null);
-      setNotice(`${shipTransit.shipName} arrived at ${arrivedPlanet.name}.`);
-    }, 1_000 / centimetersPerSecond);
-    return () => window.clearInterval(interval);
-  }, [arrivalPlanetId, planets, shipTransit]);
-
-  function projectMarker(marker: Pick<Galaxy, "id" | "x" | "y">) {
-    const radiansX = rotation.x * Math.PI / 180;
-    const radiansY = rotation.y * Math.PI / 180;
-    const baseX = marker.x - 50;
-    const baseY = marker.y - 50;
-    const depth = Math.sin(marker.id * 2.39996) * 24;
-    const yawX = baseX * Math.cos(radiansY) + depth * Math.sin(radiansY);
-    const yawDepth = depth * Math.cos(radiansY) - baseX * Math.sin(radiansY);
-    const projectedY = baseY * Math.cos(radiansX) - yawDepth * Math.sin(radiansX);
-    const projectedDepth = baseY * Math.sin(radiansX) + yawDepth * Math.cos(radiansX);
-    return {
-      left: 50 + yawX,
-      top: 50 + projectedY,
-      scale: 0.72 + (projectedDepth + 38) / 110,
-      opacity: 0.55 + (projectedDepth + 38) / 140,
-      depth: Math.round(projectedDepth),
-    };
-  }
-
-  const shipMarkerProjection = shipPosition
-    ? shipTransitActive && shipTransitFrom && shipTransitTo
-      ? (() => {
-        const from = projectMarker(shipTransitFrom);
-        const to = projectMarker(shipTransitTo);
-        return {
-          left: from.left + (to.left - from.left) * travelProgress,
-          top: from.top + (to.top - from.top) * travelProgress,
-          depth: from.depth + (to.depth - from.depth) * travelProgress,
-        };
-      })()
-      : projectMarker(shipPosition)
-    : null;
-
-  function rotateWithWheel(event: React.WheelEvent<HTMLElement>) {
-    setZoom((current) => Math.max(0.7, Math.min(1.6, current - event.deltaY * 0.001)));
-  }
-
-  function startOrbit(event: React.PointerEvent<HTMLElement>) {
-    if (
-      event.target instanceof HTMLElement &&
-      event.target.closest("button, aside, .command-deck, .ship-dock, .flight-control-toggle, .travel-lane, .arrival-briefing")
-    ) {
-      return;
-    }
-    const shouldPan = event.button === 1 && event.shiftKey;
-    if (event.button !== 0 && !shouldPan) return;
-    if (shouldPan) event.preventDefault();
-    setDragStart({
-      x: event.clientX,
-      y: event.clientY,
-      rotationX: rotation.x,
-      rotationY: rotation.y,
-      panX: pan.x,
-      panY: pan.y,
-      mode: shouldPan || event.pointerType === "touch" ? "pan" : "orbit",
-    });
-    event.currentTarget.setPointerCapture(event.pointerId);
-  }
-
-  function orbit(event: React.PointerEvent<HTMLElement>) {
-    if (!dragStart) return;
-    if (dragStart.mode === "pan") {
-      setPan({
-        x: dragStart.panX + event.clientX - dragStart.x,
-        y: dragStart.panY + event.clientY - dragStart.y,
-      });
-      return;
-    }
-    setRotation({ x: dragStart.rotationX - (event.clientY - dragStart.y) * 0.2, y: dragStart.rotationY + (event.clientX - dragStart.x) * 0.2 });
-  }
-
-  function runAction(action: string) {
-    setNotice(`${action} queued for ${selectedPlanet?.name ?? "selected world"}`);
-  }
-
-  const moveSelectedShip = useCallback(() => {
-    if (!selectedShip || !selectedPlanet) {
-      setNotice("Select a ship and target a planet before warping.");
-      return;
-    }
-    if (shipTransit) {
-      setNotice("A ship is already in transit.");
-      return;
-    }
-    const targetPlanetIndex = planets.findIndex((planet) => planet.id === selectedPlanet.id);
-    const currentPlanetIndex = shipPositions[selectedShip.id]
-      ?? planets.findIndex((planet) => planet.name === selectedShip.location);
-    const sourcePlanet = planets[currentPlanetIndex];
-    const targetPlanet = planets[targetPlanetIndex];
-    if (!sourcePlanet || !targetPlanet) {
-      setNotice("Ship and destination must be in the current system.");
-      return;
-    }
-    if (currentPlanetIndex === targetPlanetIndex) {
-      setNotice(`${selectedShip.name} is already at ${targetPlanet.name}.`);
-      return;
-    }
-    const clockwisePath = [currentPlanetIndex];
-    while (clockwisePath[clockwisePath.length - 1] !== targetPlanetIndex) {
-      clockwisePath.push((clockwisePath[clockwisePath.length - 1] + 1) % planets.length);
-    }
-    const counterclockwisePath = [currentPlanetIndex];
-    while (counterclockwisePath[counterclockwisePath.length - 1] !== targetPlanetIndex) {
-      counterclockwisePath.push((counterclockwisePath[counterclockwisePath.length - 1] - 1 + planets.length) % planets.length);
-    }
-    const routeDistance = (route: number[]) => route.slice(1).reduce((distance, index, routeIndex) => {
-      const from = planets[route[routeIndex]];
-      const to = planets[index];
-      return distance + (from && to ? Math.hypot(to.x - from.x, to.y - from.y) : 0);
-    }, 0);
-    const routeIndices = routeDistance(clockwisePath) <= routeDistance(counterclockwisePath)
-      ? clockwisePath
-      : counterclockwisePath;
-    const nextPlanet = planets[routeIndices[1]];
-    if (!nextPlanet) {
-      setNotice("No travel lane is available to the selected planet.");
-      return;
-    }
-    const distanceCentimeters = Math.max(1, Math.ceil(
-      Math.hypot(nextPlanet.x - sourcePlanet.x, nextPlanet.y - sourcePlanet.y) * 100,
+  const updateBuildingCount = useCallback((galaxyId: number, planetId: number, count: number) => {
+    setSelectedPlanet((planet) => (
+      selectedGalaxy?.id === galaxyId && planet?.id === planetId && planet.usedSlots !== count
+        ? { ...planet, usedSlots: count }
+        : planet
     ));
-    travelledCentimetersRef.current = 0;
-    setShipTravelledCentimeters(0);
-    setArrivalPlanetId(null);
-    setShipTransit({
-      shipId: selectedShip.id,
-      routeIndices,
-      legIndex: 0,
-      distanceCentimeters,
-      shipName: selectedShip.name,
-    });
-    setNotice(`${selectedShip.name} following the lane to ${nextPlanet.name} at 1 mph.`);
-  }, [planets, selectedPlanet, selectedShip, shipPositions, shipTransit]);
-
-  function continueShipRoute() {
-    if (!shipTransit) return;
-    if (shipTransit.legIndex + 2 >= shipTransit.routeIndices.length) {
-      setNotice(`${shipTransit.shipName} reached the destination.`);
-      setShipTransit(null);
-      setArrivalPlanetId(null);
-      travelledCentimetersRef.current = 0;
-      setShipTravelledCentimeters(0);
-      return;
-    }
-
-    const fromPlanet = planets[shipTransit.routeIndices[shipTransit.legIndex + 1]];
-    const toPlanet = planets[shipTransit.routeIndices[shipTransit.legIndex + 2]];
-    if (!fromPlanet || !toPlanet) return;
-    const distanceCentimeters = Math.max(1, Math.ceil(
-      Math.hypot(toPlanet.x - fromPlanet.x, toPlanet.y - fromPlanet.y) * 100,
-    ));
-    travelledCentimetersRef.current = 0;
-    setShipTravelledCentimeters(0);
-    setArrivalPlanetId(null);
-    setShipTransit((current) => current
-      ? { ...current, legIndex: current.legIndex + 1, distanceCentimeters }
-      : null);
-    setNotice(`${shipTransit.shipName} following the lane to ${toPlanet.name} at 1 mph.`);
-  }
-
-  async function scanArrivalThreats() {
-    setScanningThreats(true);
-    setThreatScanResults(null);
-    setThreatScanError(null);
-    try {
-      setThreatScanResults(await onScanThreats());
-    } catch (error) {
-      console.error("Failed to scan threats after arrival:", error);
-      setThreatScanError(error instanceof Error ? error.message : "Threat scan failed.");
-    } finally {
-      setScanningThreats(false);
-    }
-  }
+  }, [selectedGalaxy?.id]);
 
   function enterGalaxy(galaxy: Galaxy) {
-    setShipTransit(null);
-    travelledCentimetersRef.current = 0;
-    setShipTravelledCentimeters(0);
-    setArrivalPlanetId(null);
     setSelectedGalaxy(galaxy);
-    setPan({ x: 0, y: 0 });
-    setZoom(1);
-    setRotation({ x: 14, y: -18 });
-    setSelectedLaneId(null);
-    const systemPlanets = createPlanets(galaxy.id, homePlanet);
-    setSelectedPlanet(systemPlanets.find((planet) => planet.controlled) ?? null);
-    setTargetedMarkerId(null);
-    setNotice(
-      galaxy.id === homePlanet?.galaxyId
-        ? `Homeworld ${homePlanet.name} synchronized`
-        : `${galaxy.name} navigation map opened`,
-    );
-  }
-
-  const targetNextMarker = useCallback(() => {
-    if (selectedGalaxy) {
-      const currentIndex = planets.findIndex(
-        (planet) => `planet:${planet.id}` === targetedMarkerId,
-      );
-      const planet = planets[(currentIndex + 1) % planets.length];
-      if (!planet) return;
-      setTargetedMarkerId(`planet:${planet.id}`);
-      setSelectedPlanet(planet);
-      setNotice(`Target locked: ${planet.name}.`);
-    } else {
-      const currentIndex = galaxies.findIndex(
-        (galaxy) => `galaxy:${galaxy.id}` === targetedMarkerId,
-      );
-      const galaxy = galaxies[(currentIndex + 1) % galaxies.length];
-      if (!galaxy) return;
-      const systemPlanets = createPlanets(galaxy.id, homePlanet);
-      const firstPlanet = systemPlanets.find((planet) => planet.controlled) ?? systemPlanets[0];
-      setSelectedGalaxy(galaxy);
-      setPan({ x: 0, y: 0 });
-      setZoom(1);
-      setRotation({ x: 14, y: -18 });
-      setSelectedLaneId(null);
-      setSelectedPlanet(firstPlanet);
-      setTargetedMarkerId(`planet:${firstPlanet.id}`);
-      setNotice(`Target locked: ${firstPlanet.name} in ${galaxy.name}.`);
-    }
-  }, [galaxies, homePlanet, planets, selectedGalaxy, targetedMarkerId]);
-
-  const fireWeapons = useCallback(() => {
-    if (!selectedShip || !selectedPlanet) {
-      setNotice("Select a ship and target a planet before firing.");
-      return;
-    }
-    setNotice(
-      `Training salvo fired at ${selectedPlanet.name}; combat is preview-only.`,
-    );
-  }, [selectedShip, selectedPlanet]);
-
-  function selectMarker(markerId: number) {
-    if (selectedGalaxy) {
-      const planet = planets.find((candidate) => candidate.id === markerId);
-      if (planet) setSelectedPlanet(planet);
-      return;
-    }
-
-    const galaxy = galaxies.find((candidate) => candidate.id === markerId);
-    if (galaxy) enterGalaxy(galaxy);
+    setSelectedPlanet(null);
+    setSitePlanet(null);
+    setViewport(DEFAULT_MAP_VIEWPORT);
+    setNotice(`${galaxy.name} navigation map opened`);
   }
 
   function leaveGalaxy() {
-    setShipTransit(null);
-    travelledCentimetersRef.current = 0;
-    setShipTravelledCentimeters(0);
-    setArrivalPlanetId(null);
     setSelectedGalaxy(null);
     setSelectedPlanet(null);
-    setTargetedMarkerId(null);
+    setSitePlanet(null);
+    setViewport(getGalaxyIndexViewport(selectedShip, galaxies, selectedGalaxy ?? undefined, performance.now()));
     setNotice("Galaxy index synchronized");
   }
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      const target = event.target;
-      if (target instanceof HTMLElement && target.closest(".settings-panel")) return;
-      if (event.key === "Escape") {
-        if (
-          target instanceof HTMLElement &&
-          (target.isContentEditable || target.closest("input, textarea, select"))
-        ) {
-          return;
-        }
-        if (arrivalPlanetId !== null) {
-          event.preventDefault();
-          setShipTransit(null);
-          travelledCentimetersRef.current = 0;
-          setShipTravelledCentimeters(0);
-          setArrivalPlanetId(null);
-          setNotice("Route ended at the current planet.");
-          return;
-        }
-        if (selectedGalaxy) {
-          event.preventDefault();
-          setSelectedGalaxy(null);
-          setSelectedPlanet(null);
-          setTargetedMarkerId(null);
-          setNotice("Galaxy index synchronized");
-        } else if (selectedPlanet) {
-          event.preventDefault();
-          setSelectedPlanet(null);
-        }
-        return;
-      }
-      if (
-        target instanceof HTMLElement &&
-        (target.isContentEditable ||
-          target.closest("input, textarea, select, button, [role='button'], .settings-panel"))
-      ) {
-        return;
-      }
-      if (event.altKey || event.ctrlKey || event.metaKey) return;
-      const key = event.key === " " ? "space" : event.key.toLowerCase();
-      const matches = (action: MapHotkeyAction) => hotkeys[action].toLowerCase() === key;
-      if (matches("panUp")) {
-        event.preventDefault();
-        setPan((current) => ({ ...current, y: current.y + 48 }));
-      } else if (matches("panDown")) {
-        event.preventDefault();
-        setPan((current) => ({ ...current, y: current.y - 48 }));
-      } else if (matches("panLeft")) {
-        event.preventDefault();
-        setPan((current) => ({ ...current, x: current.x + 48 }));
-      } else if (matches("panRight")) {
-        event.preventDefault();
-        setPan((current) => ({ ...current, x: current.x - 48 }));
-      } else if (matches("rotateLeft")) {
-        setRotation((current) => ({ ...current, y: current.y - 8 }));
-      } else if (matches("rotateRight")) {
-        setRotation((current) => ({ ...current, y: current.y + 8 }));
-      } else if (matches("zoomIn")) {
-        setZoom((current) => Math.min(1.6, current + 0.1));
-      } else if (matches("zoomOut")) {
-        setZoom((current) => Math.max(0.7, current - 0.1));
-      } else {
-        const shipIndex = (["selectShip1", "selectShip2", "selectShip3", "selectShip4"] as const)
-          .findIndex((action) => matches(action));
-        if (shipIndex !== -1) {
-          const ship = ships[shipIndex];
-          if (ship) onSelectShip(ship.id);
-        } else if (matches("target")) {
-          targetNextMarker();
-        } else if (controlsEnabled && matches("warp")) {
-          moveSelectedShip();
-        } else if (controlsEnabled && matches("fire")) {
-          event.preventDefault();
-          fireWeapons();
-        } else if (controlsEnabled) {
-          const systems = [
-            ["systemFlight", "flight"],
-            ["systemMining", "mining"],
-            ["systemCargo", "cargo"],
-            ["systemInventory", "inventory"],
-            ["systemDesign", "design"],
-          ] as const;
-          const system = systems.find(([action]) => matches(action));
-          if (system) {
-            setActiveFlightSystem(system[1]);
-            setFlightControlsOpen(true);
-          }
-        }
-      }
-    }
+  function navigateToSystem() {
+    if (!navigationGalaxy) return;
+    enterGalaxy(navigationGalaxy);
+    closeCommand();
+  }
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    arrivalPlanetId,
-    controlsEnabled,
-    fireWeapons,
-    hotkeys,
-    moveSelectedShip,
-    onSelectShip,
-    selectedGalaxy,
-    selectedPlanet,
-    ships,
-    targetNextMarker,
-  ]);
+  function navigateToPlanet(mining: boolean) {
+    if (!navigationGalaxy || !navigationPlanet) return;
+    setSelectedGalaxy(navigationGalaxy);
+    setSitePlanet(mining ? navigationPlanet : null);
+    setSelectedPlanet(mining ? null : navigationPlanet);
+    setViewport(DEFAULT_MAP_VIEWPORT);
+    closeCommand();
+  }
+
+  function locateShip(ship: Ship) {
+    if (sitePlanet || ship.locationGalaxyId == null) return;
+    if (!getShipMapRoute(ship, selectedGalaxy?.id ?? null, galaxies, visiblePlanets)) {
+      const movement = ship.status === "moving" ? ship.movement : null;
+      const galaxy = galaxies.find((entry) => entry.id === ship.locationGalaxyId);
+      if (movement && movement.destinationGalaxyId !== ship.locationGalaxyId) leaveGalaxy();
+      else if (galaxy) enterGalaxy(galaxy);
+    }
+    setCenterRequest(ship.id);
+  }
+
+  useEffect(() => {
+    if (!centerRequest) return;
+    setCenterRequest(null);
+    const ship = ships.find(({ id }) => id === centerRequest);
+    if (!ship || sitePlanet) return;
+    const route = getShipMapRoute(ship, selectedGalaxy?.id ?? null, galaxies, visiblePlanets);
+    if (!route) {
+      setNotice(`${ship.name} is not visible on this map yet`);
+      return;
+    }
+    const progress = route.movement ? getShipProgress(route.movement, performance.now()) : 0;
+    setViewport((current) => centerMapOn(
+      current,
+      route.from.x + (route.to.x - route.from.x) * progress,
+      route.from.y + (route.to.y - route.from.y) * progress,
+      selectedGalaxy ? 2 : 3,
+      selectedGalaxy ? 50 : GALAXY_MAP_HALF_EXTENT,
+    ));
+    setNotice(`Centered on ${ship.name}`);
+  }, [centerRequest, ships, sitePlanet, selectedGalaxy, galaxies, visiblePlanets]);
+
+  function mineAtCommandPlanet() {
+    if (!commandPlanet) return;
+    if (commandPlanetHasShip) {
+      setSitePlanet(commandPlanet);
+      setSelectedPlanet(null);
+      setViewport(DEFAULT_MAP_VIEWPORT);
+      closeCommand();
+    } else void runPlanetCommand("warp");
+  }
+
+  async function runPlanetCommand(action: "warp" | "slow" | "stop") {
+    if (commandWorking) return;
+    const targetGalaxy = commandGalaxy ?? selectedGalaxy;
+    const targetPlanetNumber = commandGalaxy ? 1 : commandPlanet?.id;
+    if (!token || !selectedShip || !targetGalaxy || targetPlanetNumber == null) {
+      setCommandError("Sign in and select a ship and destination to issue commands.");
+      return;
+    }
+    setCommandWorking(true);
+    setCommandError(null);
+    try {
+      const result = action === "stop"
+        ? await fleetApi.stopMovement(token, selectedShip.id)
+        : await fleetApi.moveToPlanet(token, selectedShip.id, targetGalaxy.id, targetPlanetNumber, action);
+      await onFleetUpdated();
+      setNotice(result.message);
+      closeCommand();
+    } catch (error) {
+      console.error("Planet command failed:", error);
+      setCommandError(error instanceof Error ? error.message : "Unable to update ship travel.");
+    } finally {
+      setCommandWorking(false);
+    }
+  }
+
+  function handleHotbarAction(action: HotbarAction) {
+    if (action === "fleet") onFleetToolWindowChange("fleet");
+    else if (action === "scanner") onFleetToolWindowChange("scanner");
+    else if (action === "ship" && ships[0]) onSelectShip(ships[0].id);
+    else if (action === "mine") focusMiningTarget();
+    else if (action === "inventory") onInventory();
+  }
 
   return (
-    <section className={`galaxy-map ${selectedGalaxy ? "galaxy-map--system" : "galaxy-map--starfield"} ${controlsEnabled && !commandDeckHost ? "galaxy-map--mobile-command" : ""} ${zoom >= 1.2 ? "galaxy-map--zoomed" : ""}`} aria-label="Galaxy map" tabIndex={0} onWheel={rotateWithWheel} onPointerDown={startOrbit} onPointerMove={orbit} onPointerUp={() => setDragStart(null)} onPointerCancel={() => setDragStart(null)}>
+    <section ref={mapRef} className="galaxy-map" aria-label="Galaxy map">
       <div className="galaxy-map__grid" />
-      <div className="galaxy-map__nebula galaxy-map__nebula--cyan" />
-      <div className="galaxy-map__nebula galaxy-map__nebula--amber" />
+      {fogEnabled && <><div className="galaxy-map__nebula galaxy-map__nebula--cyan" />
+      <div className="galaxy-map__nebula galaxy-map__nebula--amber" /></>}
       <div className="galaxy-map__header">
         <div>
-          <div className="galaxy-map__eyebrow">Orion sector / live navigation{selectedGalaxyDistrict ? ` / ZONE ${selectedGalaxyDistrict} · ${getZoneLabel(selectedGalaxyDistrict)}` : ""}</div>
-          <h1>{selectedGalaxy?.name ?? "Galactic frontier"}</h1>
-          <p>{selectedGalaxy
-            ? `Zone ${selectedGalaxy.zoneLevel} · ${getZoneLabel(selectedGalaxy.zoneLevel)} · 10 planets discovered`
-            : `${galaxies.length} of ${GALAXY_COUNT.toLocaleString()} star systems · ${PLANETS_PER_GALAXY} planets each · select a star to explore`}</p>
+          <div className="galaxy-map__eyebrow">Orion sector / live navigation</div>
+          <h1>{sitePlanet ? `${sitePlanet.name} / Mining field` : selectedGalaxy?.name ?? "Galactic frontier"}</h1>
+          <p>{sitePlanet ? `${selectedGalaxy?.name} · planet view` : selectedGalaxy ? `${visiblePlanets.length} worlds discovered · select one to inspect it` : `${discoveredIds.size} discovered systems · scan to find more`}</p>
+          {mineralsError && <p role="alert">Minerals: {mineralsError}</p>}
         </div>
         <div className="galaxy-map__telemetry">
           <span><i className="telemetry-dot telemetry-dot--green" /> {selectedGalaxy ? planets.filter((planet) => planet.controlled).length : galaxies.filter((galaxy) => galaxy.controlled).length} controlled</span>
-          {homePlanet && <span><i className="telemetry-dot telemetry-dot--amber" /> Homeworld {homePlanet.name} · {homePlanet.galaxyName}</span>}
           <span><i className="telemetry-dot telemetry-dot--cyan" /> {ships.length || 0} ships online</span>
-          <span><i className="telemetry-dot telemetry-dot--amber" /> yaw {Math.round(rotation.y)}°</span>
+          <span><i className="telemetry-dot telemetry-dot--amber" /> 2D sector chart</span>
         </div>
       </div>
 
-      {selectedGalaxy && <button className="galaxy-map__back" onClick={leaveGalaxy}>Back to galaxies</button>}
-
-      {showControlsTips && (
-        <div className="galaxy-map__tips" aria-label="Galaxy map keyboard and mouse controls">
-          <span><kbd>Shift + MMB drag</kbd> Pan</span>
-          <span><kbd>{hotkeys.panUp} / {hotkeys.panDown} / {hotkeys.panLeft} / {hotkeys.panRight}</kbd> Pan</span>
-          <span><kbd>Drag</kbd> Orbit</span>
-          <span><kbd>{hotkeys.rotateLeft} / {hotkeys.rotateRight}</kbd> Rotate</span>
-          <span><kbd>Wheel / {hotkeys.zoomIn} / {hotkeys.zoomOut}</kbd> Zoom</span>
-          {selectedGalaxy && <span><kbd>Esc</kbd> Galaxy overview</span>}
-          {controlsEnabled && (
-            <>
-              <span><kbd>{hotkeys.target}</kbd> Target</span>
-              <span><kbd>{hotkeys.selectShip1}–{hotkeys.selectShip4}</kbd> Select ship</span>
-              <span><kbd>{hotkeys.warp}</kbd> Warp</span>
-              <span><kbd>{hotkeys.fire}</kbd> Fire</span>
-            </>
-          )}
-        </div>
+      {inventoryOpen && (
+        <aside
+          id="inventory-side-panel"
+          ref={inventoryPanelRef}
+          className="galaxy-map__inventory"
+          aria-label="Inventory"
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+          onWheel={(event) => event.stopPropagation()}
+        >
+          <header className="galaxy-map__inventory-header">
+            <div>
+              <span>COMMAND INVENTORY / 01</span>
+              <h2>Inventory</h2>
+            </div>
+            <button type="button" className="inventory-panel__close" aria-label="Close inventory" onClick={onInventory}>×</button>
+          </header>
+          <InventoryPanel />
+        </aside>
       )}
 
-      <div className="galaxy-map__routes" aria-hidden="true">
-        <span className="route route--one" />
-        <span className="route route--two" />
-        <span className="route route--three" />
-      </div>
+      <nav className="galaxy-map__navigation" aria-label="Map navigation">
+        <button type="button" aria-current={!selectedGalaxy ? "page" : undefined} onClick={() => {
+          leaveGalaxy();
+          closeCommand();
+        }}>Galaxy</button>
+        <button type="button" title={navigationGalaxy?.name} disabled={!navigationGalaxy}
+          aria-current={selectedGalaxy && !sitePlanet && !selectedPlanet ? "page" : undefined}
+          onClick={navigateToSystem}>Star system</button>
+        <button type="button" title={navigationPlanet?.name} disabled={!navigationPlanet}
+          aria-current={selectedPlanet ? "page" : undefined}
+          onClick={() => navigateToPlanet(false)}>Planet</button>
+        <button type="button" title={navigationPlanet?.name} disabled={!navigationPlanet}
+          aria-current={sitePlanet && !selectedPlanet ? "page" : undefined}
+          onClick={() => navigateToPlanet(true)}>Mines</button>
+      </nav>
 
-      <div
-        className="galaxy-map__planets"
-        style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+      <aside ref={farmingDrawerRef} className={`mining-drawer${farmingOpen ? " mining-drawer--open" : ""}`} aria-label="Planet activities">
+        <button
+          type="button"
+          className="mining-drawer__tab mining-drawer__tab--farming"
+          aria-expanded={farmingOpen}
+          aria-controls="farming-drawer-content"
+          onClick={() => setFarmingOpen((open) => !open)}
+        >
+          {farmingOpen ? "‹" : "›"} Farming
+        </button>
+        <div id="farming-drawer-content" className="mining-drawer__content" hidden={!farmingOpen}>
+          <h2>Planet farming</h2>
+          {sitePlanet || selectedPlanet ? (
+            <p>Viewing {(sitePlanet ?? selectedPlanet)?.name} · {selectedGalaxy?.name}</p>
+          ) : selectedShip && selectedShip.locationPlanetId && ["docked", "idle"].includes(selectedShip.status) ? (
+            <p>{selectedShip.name} · {selectedShip.location}</p>
+          ) : <p>Select a planet or a ship at a planet to view its future farming area.</p>}
+          <h3>Farming placeholder</h3>
+          <p>Planetary farming, crops, workers, and seasonal effects are planned. No farming is active yet.</p>
+        </div>
+      </aside>
+
+      {!sitePlanet && (
+        <MapResults
+          galaxy={selectedGalaxy}
+          galaxies={filteredGalaxies}
+          planets={filteredPlanets}
+          discoveredIds={discoveredIds}
+          surveys={surveys}
+          selectedPlanetId={selectedPlanet?.id ?? null}
+          onGalaxy={enterGalaxy}
+          onPlanet={(planet) => {
+            closeCommand();
+            setSelectedPlanet(planet);
+          }}
+        >
+          <div className="galaxy-map__filters">
+            <label className="galaxy-map__filter-select">Search {selectedGalaxy ? "planets" : "systems"}
+              <input type="search" value={mapSearch} onChange={(event) => setMapSearch(event.target.value)} placeholder={selectedGalaxy ? "Planet name" : "System name"} />
+            </label>
+            <label><input type="checkbox" disabled /> Spying (planned)</label>
+            <label><input type="checkbox" disabled /> Planetary interaction (planned)</label>
+            {!selectedGalaxy && <label><input type="checkbox" checked={showExplored} onChange={(event) => setShowExplored(event.target.checked)} /> Explored systems</label>}
+            {!selectedGalaxy && <label><input type="checkbox" checked={showUnexplored} onChange={(event) => setShowUnexplored(event.target.checked)} /> Unexplored signals</label>}
+            {!selectedGalaxy ? (
+              <label className="galaxy-map__filter-select">System type
+                <select value={galaxyTypeFilter} onChange={(event) => {
+                  const value = event.target.value;
+                  if (value === "all") setGalaxyTypeFilter("all");
+                  else {
+                    const type = SURVEY_TYPES.find((entry) => entry === value);
+                    if (type) setGalaxyTypeFilter(type);
+                  }
+                }}>
+                  <option value="all">All system types</option>
+                  {SURVEY_TYPES.map((type) => <option value={type} key={type}>{GALAXY_TYPE_DETAILS[type].label}</option>)}
+                </select>
+              </label>
+            ) : null}
+            <label className="galaxy-map__filter-select">Planet type
+              <select value={planetTypeFilter} onChange={(event) => {
+                const value = event.target.value;
+                if (value === "all") setPlanetTypeFilter("all");
+                else {
+                  const type = SURVEY_TYPES.find((entry) => entry === value);
+                  if (type) setPlanetTypeFilter(type);
+                }
+              }}>
+                <option value="all">All planet types</option>
+                {SURVEY_TYPES.map((type) => <option value={type} key={type}>{GALAXY_TYPE_DETAILS[type].label}</option>)}
+              </select>
+            </label>
+            <label className="galaxy-map__filter-select">Security
+              <select value={securityFilter} onChange={(event) => {
+                const value = event.target.value;
+                if (value === "all" || value === "safe" || value === "medium" || value === "hardcore") setSecurityFilter(value);
+              }}>
+                <option value="all">All security tiers</option>
+                <option value="safe">Safe</option>
+                <option value="medium">Medium</option>
+                <option value="hardcore">Hardcore</option>
+              </select>
+            </label>
+            <label className="galaxy-map__filter-select">Mineral
+              <select value={oreFilter} onChange={(event) => setOreFilter(event.target.value)}>
+                <option value="all">All minerals</option>
+                <option value="Titanium">Titanium</option>
+                <option value="Helium-3">Helium-3</option>
+                <option value="Crystals">Crystals</option>
+                <option value="Dark matter">Dark matter</option>
+                <option value="Aetherite">Aetherite</option>
+                <option value="Cindrium">Cindrium</option>
+                <option value="Luminite">Luminite</option>
+                <option value="Vesperite">Vesperite</option>
+                <option value="Voidstone">Voidstone</option>
+              </select>
+            </label>
+            <small>Unexplored signals have no known details and are hidden while filtering. Planet filters match the same known planet.</small>
+          </div>
+        </MapResults>
+      )}
+
+      {sitePlanet && selectedGalaxy ? (
+        <PlanetMiningView
+          key={`${selectedGalaxy?.id}:${sitePlanet.id}`}
+          planet={sitePlanet}
+          galaxyId={selectedGalaxy.id}
+          ship={selectedShip}
+          shipAtPlanet={siteShipAtPlanet}
+          departing={departing?.shipId === selectedShip?.id && departing?.planetId === sitePlanet.id}
+          location={siteShipAtPlanet ? miningLocation : null}
+          sampledAt={miningData?.sampledAt}
+          error={siteShipAtPlanet ? miningError : null}
+          working={miningWorking}
+          controlsEnabled={controlsEnabled}
+          onScan={() => void updateMining("scan")}
+          onMine={(rockId) => void updateMining("select", rockId)}
+          onStop={() => void updateMining("stop")}
+          onOperations={() => setSelectedPlanet(sitePlanet)}
+        />
+      ) : <div
+        className={`galaxy-map__planets${selectedGalaxy ? "" : " galaxy-map__planets--systems"}${viewport.zoom >= (selectedGalaxy ? 1.5 : 3) ? " galaxy-map__planets--labels" : ""}`}
+        onPointerDown={(event) => {
+          if (!controlsEnabled || event.button !== 0 || event.target !== event.currentTarget) return;
+          dragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const drag = dragRef.current;
+          if (!drag || drag.pointerId !== event.pointerId) return;
+          const bounds = event.currentTarget.getBoundingClientRect();
+          setViewport((current) => panMap(current, (event.clientX - drag.x) / bounds.width * 100, (event.clientY - drag.y) / bounds.height * 100, halfExtent));
+          dragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+        }}
+        onPointerUp={() => { dragRef.current = null; }}
+        onPointerCancel={() => { dragRef.current = null; }}
       >
-      {selectedGalaxy && (
-        <svg className="galaxy-map__travel-network" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="Planet travel lanes">
-          {travelLanes.map((lane) => {
-            const from = projectMarker(lane.from);
-            const to = projectMarker(lane.to);
-            const laneSelected = selectedLaneId === lane.id;
-            const hasTrap = miningTrapLanes.includes(`${selectedGalaxy.id}:${lane.id}`);
-            return (
-              <g key={lane.id}>
-                <line
-                  className={`travel-lane ${laneSelected ? "travel-lane--selected" : ""} ${hasTrap ? "travel-lane--trapped" : ""}`}
-                  x1={from.left}
-                  y1={from.top}
-                  x2={to.left}
-                  y2={to.top}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`Select travel lane from ${lane.from.name} to ${lane.to.name}`}
-                  onClick={() => setSelectedLaneId(lane.id)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      setSelectedLaneId(lane.id);
-                    }
-                  }}
-                />
-                <line
-                  className="travel-lane__flow"
-                  x1={from.left}
-                  y1={from.top}
-                  x2={to.left}
-                  y2={to.top}
-                  aria-hidden="true"
-                />
-                {hasTrap && (
-                  <circle
-                    className="travel-lane__trap"
-                    cx={(from.left + to.left) / 2}
-                    cy={(from.top + to.top) / 2}
-                    r="1.25"
-                    aria-label="Mining protection trap"
-                  />
-                )}
-              </g>
-            );
-          })}
-        </svg>
-      )}
-      {(selectedGalaxy ? planets : galaxies).map((marker) => {
-          const projected = projectMarker(marker);
+        {selectedGalaxy && <div className="galaxy-map__ambient-traffic" aria-hidden="true">
+          <span /><span /><span />
+        </div>}
+        {!selectedGalaxy && showSignals && unexploredSignals.map((signal) => (
+          <span key={signal.id} className="galaxy-map__signal" aria-hidden="true"
+            style={{ left: `${mapPosition(signal.x, viewport.zoom, viewport.x)}%`, top: `${mapPosition(signal.y, viewport.zoom, viewport.y)}%` }} />
+        ))}
+        {(selectedGalaxy ? filteredPlanets : filteredGalaxies).map((marker) => {
+          const planetMarker = "resource" in marker;
+          const label = `${marker.name} - ${marker.weather}${planetMarker ? ` · ${marker.resource}` : ""}`;
           return (
             <button
               key={marker.id}
-              className={`planet planet--${marker.type} planet--zone-${marker.zoneLevel} ${selectedGalaxy && selectedPlanet?.id === marker.id ? "planet--selected" : ""} ${targetedMarkerId === `${selectedGalaxy ? "planet" : "galaxy"}:${marker.id}` ? "planet--targeted" : ""} ${marker.controlled ? "planet--controlled" : ""}`}
-              style={{
-                left: `${projected.left}%`,
-                top: `${projected.top}%`,
-                zIndex: projected.depth + 50,
-                opacity: projected.opacity,
-                "--planet-scale": projected.scale,
-              } as React.CSSProperties}
-              onClick={() => selectMarker(marker.id)}
-              title={`${marker.name} - Zone ${marker.zoneLevel}: ${getZoneLabel(marker.zoneLevel)}`}
+              className={`planet planet--weather-${getWeatherColor(marker.weather)} ${planetMarker && selectedPlanet?.id === marker.id ? "planet--selected" : ""} ${marker.controlled ? "planet--controlled" : ""}`}
+              style={{ left: `${mapPosition(marker.x, viewport.zoom, viewport.x)}%`, top: `${mapPosition(marker.y, viewport.zoom, viewport.y)}%` }}
+              onClick={() => {
+                if (planetMarker) {
+                  setSelectedPlanet(null);
+                  setCommandError(null);
+                  setCommandGalaxy(null);
+                  setCommandPlanet(marker);
+                } else {
+                  setCommandError(null);
+                  setCommandPlanet(null);
+                  setCommandGalaxy(marker);
+                }
+              }}
+              title={label}
+              aria-label={label}
             >
-              <span className="planet__orb" />
-              <span className="planet__zone-level" aria-hidden="true">{marker.zoneLevel}</span>
+              <span
+                className={`planet__orb${planetMarker ? " planet__orb--world" : ""}`}
+                style={planetMarker ? { animationDelay: `${-(marker.id % 10) * 0.7}s` } : undefined}
+              />
               <span className="planet__label">{marker.name}</span>
             </button>
           );
         })}
-        {shipPosition && shipMarkerProjection && mapShip && (
-          <div
-            key={mapShip.id}
-            className={`ship-marker ${shipTransitActive ? "ship-marker--moving" : ""}`}
-            style={{ left: `${shipMarkerProjection.left}%`, top: `${shipMarkerProjection.top - 5}%`, zIndex: shipMarkerProjection.depth + 51 }}
-            aria-label={shipTransitActive ? `${mapShip.name} moving at 1 mile per hour` : `${mapShip.name} at ${mapShip.location}`}
-          >
-            <span className="ship-marker__icon">▲</span>
-            <span>{mapShip.name}</span>
-            {shipTransitActive && <small className="ship-marker__transit">IN TRANSIT · 1 MPH · 1 CM/STEP</small>}
-          </div>
-        )}
-      </div>
+        {ships.map((ship) => {
+          const route = getShipMapRoute(ship, selectedGalaxy?.id ?? null, galaxies, visiblePlanets);
+          const movement = ship.movement;
+          const destinationGalaxy = galaxies.find((galaxy) => galaxy.id === movement?.destinationGalaxyId);
+          const destinationPlanet = movement && minerals?.get(mineralKey(movement.destinationGalaxyId, movement.destinationPlanetNumber));
+          const planetName = destinationPlanet?.name
+            ?? (movement && homePlanet?.galaxyId === movement.destinationGalaxyId && homePlanet.planetNumber === movement.destinationPlanetNumber
+              ? homePlanet.name : `Planet ${String(movement?.destinationPlanetNumber ?? "").padStart(2, "0")}`);
+          const destinationLabel = `${planetName} · ${destinationGalaxy?.name ?? `System ${movement?.destinationGalaxyId}`}`;
+          return route && <ShipMapMarker key={ship.id} ship={ship} route={route} viewport={viewport} isActive={isActive}
+            selected={ship.id === selectedShip?.id} destinationLabel={destinationLabel} />;
+        })}
+      </div>}
 
-      <div className="galaxy-map__legend">
-        {PLANET_TYPES.map((type) => <span key={type}><i className={`legend-dot legend-dot--${type}`} /> {type}</span>)}
-      </div>
-      {!selectedGalaxy && (
-        <div className="galaxy-map__zone-legend" aria-label="Zone level legend">
-          {ZONE_LABELS.map((label, index) => (
-            <span key={label} className={`galaxy-map__zone-key galaxy-map__zone-key--${index + 1}`}>
-              <i>{index + 1}</i>{label}
-            </span>
-          ))}
-        </div>
-      )}
-
-      {selectedPlanet && (
-        selectedGalaxy && (
-          <PlanetCommandPanel
-            planet={selectedPlanet}
-            galaxyId={selectedGalaxy.id}
-            token={token}
-            ships={ships}
-            onClose={() => setSelectedPlanet(null)}
-            onScanThreats={onScanThreats}
-            onSelectShip={onSelectShip}
-            onFleetUpdated={onFleetUpdated}
-          />
-        )
-      )}
-
-      {arrivalPlanetId !== null && shipTransit && (() => {
-        const arrivalPlanet = planets.find((planet) => planet.id === arrivalPlanetId);
-        if (!arrivalPlanet) return null;
-        const hasNextLeg = shipTransit.legIndex + 2 < shipTransit.routeIndices.length;
-        return (
-          <section className="arrival-briefing" role="dialog" aria-modal="true" aria-labelledby="arrival-briefing-title">
-            <div className="arrival-briefing__eyebrow">Navigation / arrival confirmed</div>
-            <h2 id="arrival-briefing-title">{arrivalPlanet.name}</h2>
-            <p className="arrival-briefing__summary">
-              Zone {arrivalPlanet.zoneLevel} · {getZoneLabel(arrivalPlanet.zoneLevel)} · {arrivalPlanet.environment} · {arrivalPlanet.weather}
-            </p>
-            <div className="arrival-briefing__stats">
-              <span><strong>{arrivalPlanet.population.toLocaleString()}</strong> population</span>
-              <span><strong>{arrivalPlanet.usedSlots}/{arrivalPlanet.buildingSlots}</strong> build slots used</span>
-              <span><strong>{arrivalPlanet.oreReserve > 0 ? arrivalPlanet.resource : "None"}</strong> mineable ore</span>
-            </div>
-            <div className="arrival-briefing__scan">
-              <p>Scan nearby active ship contacts based on server fleet positions. Results are not localized to this planet or the visual map position.</p>
-              <button type="button" onClick={scanArrivalThreats} disabled={scanningThreats}>
-                {scanningThreats ? "Scanning…" : "Scan for threats"}
-              </button>
-              {threatScanError && <p className="arrival-briefing__error" role="alert">{threatScanError}</p>}
-              {threatScanResults && (
-                <div className="arrival-briefing__results" aria-live="polite">
-                  {threatScanResults.length === 0
-                    ? <p>No nearby active ship contacts reported.</p>
-                    : threatScanResults.map((contact) => (
-                      <div key={contact.id}>
-                        <strong>{contact.username}</strong>
-                        <span>{contact.ship_count} ships · distance {contact.distance}</span>
-                      </div>
-                    ))}
-                </div>
-              )}
-            </div>
-            <div className="arrival-briefing__actions">
-              <button type="button" className="arrival-briefing__end" onClick={() => {
-                setShipTransit(null);
-                travelledCentimetersRef.current = 0;
-                setShipTravelledCentimeters(0);
-                setArrivalPlanetId(null);
-                setNotice("Route ended at the current planet.");
-              }}>End route</button>
-              <button type="button" onClick={continueShipRoute}>
-                {hasNextLeg ? `Continue to ${planets[shipTransit.routeIndices[shipTransit.legIndex + 2]]?.name ?? "next planet"}` : "Finish trip"}
-              </button>
-            </div>
-            <small className="arrival-briefing__route">{hasNextLeg ? "Ship is paused at this planet; continue to follow the selected lane route." : "Destination reached. Finish to close the route."}</small>
-          </section>
-        );
+      {((commandPlanet && selectedGalaxy) || (commandGalaxy && !selectedGalaxy)) && !sitePlanet && (() => {
+        const target = commandGalaxy ?? commandPlanet!;
+        const canTravel = Boolean(selectedShip) && ["idle", "docked"].includes(selectedShip!.status)
+          && (!commandGalaxy || commandGalaxy.controlled || surveyedIds.has(commandGalaxy.id));
+        return <div ref={commandRef} className={commandGalaxy ? "planet-command-wheel" : "planet-command-wheel planet-command-wheel--planet"}
+          style={{
+            left: `clamp(90px, ${mapPosition(target.x, viewport.zoom, viewport.x)}%, calc(100% - 90px))`,
+            top: `clamp(90px, ${mapPosition(target.y, viewport.zoom, viewport.y)}%, calc(100% - 90px))`,
+          }}
+          role="group" aria-label={`${target.name} ship commands`}>
+          <div className="planet-command-wheel__center"><strong>{target.name}</strong><small>{selectedShip?.name ?? "Select a ship"}</small></div>
+          <button type="button" className="planet-command-wheel__warp" disabled={commandWorking || !canTravel} onClick={() => void runPlanetCommand("warp")}>Warp</button>
+          <button type="button" className="planet-command-wheel__slow" disabled={commandWorking || !canTravel} onClick={() => void runPlanetCommand("slow")}>Slow<br /><small>½ fuel</small></button>
+          <button type="button" className="planet-command-wheel__stop" disabled={commandWorking || selectedShip?.status !== "moving"} onClick={() => void runPlanetCommand("stop")}>Stop</button>
+          {!commandGalaxy && <button type="button" className="planet-command-wheel__mine" disabled={commandWorking || !selectedShip || (!commandPlanetHasShip && selectedShip.status !== "idle" && selectedShip.status !== "docked")} onClick={mineAtCommandPlanet}>Mine{!commandPlanetHasShip && <><br /><small>warp &amp; mine</small></>}</button>}
+          <button type="button" className="planet-command-wheel__details" onClick={() => {
+            if (commandGalaxy) enterGalaxy(commandGalaxy);
+            else setSelectedPlanet(commandPlanet);
+            closeCommand();
+          }}>{commandGalaxy ? "Enter" : "Details"}</button>
+          <button type="button" className="planet-command-wheel__close" aria-label="Close commands" onClick={closeCommand}>×</button>
+          {commandError && <p className="planet-command-wheel__error" role="alert">{commandError}</p>}
+        </div>;
       })()}
 
-      <div className="galaxy-map__controls">
-        <span className="galaxy-map__controls-desktop">Drag to orbit · {Math.round(zoom * 100)}%</span>
-        <span className="galaxy-map__controls-mobile">Drag to pan · {Math.round(zoom * 100)}%</span>
-        <button
-          aria-label="Zoom out"
-          onClick={() => setZoom((current) => Math.max(0.7, current - 0.1))}
-        >
-          -
-        </button>
-        <button
-          aria-label="Zoom in"
-          onClick={() => setZoom((current) => Math.min(1.6, current + 0.1))}
-        >
-          +
-        </button>
-      </div>
+      {!sitePlanet && <div className="galaxy-map__legend">
+        {selectedGalaxy && <span>Ambient traffic is decorative, not player locations.</span>}
+        {!selectedGalaxy && <span><i className="legend-dot weather-dot--unknown" /> unexplored signal</span>}
+        <span>Chart positions match travel and scanning coordinates.</span>
+        <span><i className="legend-dot weather-dot--clear" /> clear</span>
+        <span><i className="legend-dot weather-dot--rain" /> rain</span>
+        <span><i className="legend-dot weather-dot--storm" /> storms</span>
+        <span><i className="legend-dot weather-dot--dust" /> dust / debris</span>
+        <span><i className="legend-dot weather-dot--cold" /> ice / cold</span>
+        <span><i className="legend-dot weather-dot--solar" /> solar / plasma</span>
+        <span><i className="legend-dot weather-dot--mist" /> mist / aurora</span>
+      </div>}
 
-      {controlsEnabled && !commandDeckHost && (
-        <section className="mobile-command-deck" aria-label="Mobile fleet controls">
-          <nav className="mobile-command-deck__systems" aria-label="Ship systems">
-            {([
-              ["flight", "Flight"],
-              ["mining", "Mining"],
-              ["cargo", "Cargo"],
-              ["inventory", "Ship"],
-              ["design", "Design"],
-            ] as const).map(([system, label]) => (
-              <button
-                key={system}
-                type="button"
-                className={activeFlightSystem === system ? "mobile-command-deck__system mobile-command-deck__system--active" : "mobile-command-deck__system"}
-                aria-pressed={activeFlightSystem === system}
-                onClick={() => setActiveFlightSystem(system)}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-          {activeFlightSystem === "flight" && (
-            <div className="mobile-command-deck__actions">
-              <button type="button" onClick={targetNextMarker}>Target</button>
-              <button type="button" onClick={moveSelectedShip} disabled={!selectedShip || !selectedPlanet || Boolean(shipTransit)}>Move here</button>
-              <button type="button" onClick={fireWeapons} disabled={!selectedShip || !selectedPlanet}>Fire</button>
-              <button type="button" onClick={() => setRotation((current) => ({ ...current, y: current.y - 8 }))} aria-label="Rotate map left">↶</button>
-              <button type="button" onClick={() => setRotation((current) => ({ ...current, y: current.y + 8 }))} aria-label="Rotate map right">↷</button>
-            </div>
-          )}
-          {activeFlightSystem === "mining" && (
-            <div className="mobile-command-deck__info">
-              <span>{selectedPlanet
-                ? `${selectedPlanet.name} · ${selectedPlanet.oreReserve > 0 ? `${selectedPlanet.resource} deposit` : "No ore detected"}`
-                : selectedLane
-                  ? `Lane ${selectedLane.from.name} ↔ ${selectedLane.to.name}`
-                  : "Select a planet or travel lane to inspect resources."}</span>
-              <button type="button" onClick={() => runAction("Mining operation")} disabled={!selectedPlanet || selectedPlanet.oreReserve === 0}>Mine</button>
-              {selectedGalaxy && selectedLane && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const trapId = `${selectedGalaxy.id}:${selectedLane.id}`;
-                    setMiningTrapLanes((current) => current.includes(trapId)
-                      ? current.filter((id) => id !== trapId)
-                      : [...current, trapId]);
-                  }}
-                >
-                  {miningTrapLanes.includes(`${selectedGalaxy.id}:${selectedLane.id}`) ? "Remove trap" : "Set lane trap"}
-                </button>
-              )}
-            </div>
-          )}
-          {activeFlightSystem === "cargo" && (
-            <div className="mobile-command-deck__info">
-              <span>Cargo rating · {player?.stats.cargo.toLocaleString() ?? "Unavailable"}</span>
-              <small>Live cargo contents are not included in current ship data.</small>
-            </div>
-          )}
-          {activeFlightSystem === "inventory" && (
-            <div className="mobile-command-deck__info">
-              <span>{selectedShip ? `${selectedShip.name} · Hull ${selectedShip.hp.toLocaleString()}/${selectedShip.hpMax.toLocaleString()} · Shield ${selectedShip.shield.toLocaleString()}` : "Select a ship to inspect its hull and shields."}</span>
-              <small>Item manifest is not available in current ship data.</small>
-            </div>
-          )}
-          {activeFlightSystem === "design" && (
-            <div className="mobile-command-deck__info">
-              <span>{selectedShip ? `${selectedShip.name} · Hull ${selectedShip.hpMax.toLocaleString()} · Shield ${selectedShip.shield.toLocaleString()}` : "Select a ship to inspect its design."}</span>
-              <small>Open Ship Designer from Command System to create or edit blueprints.</small>
-            </div>
-          )}
-          <div className="mobile-command-deck__status" aria-live="polite">
-            <span>{selectedShip?.name ?? "No ship selected"}</span>
-            <span>{notice}</span>
-          </div>
-        </section>
+      {selectedPlanet && selectedGalaxy && (
+        <PlanetCommandPanel
+          planet={selectedPlanet}
+          miningStatus={miningStatus}
+          miningStatusError={miningStatusError}
+          galaxyId={selectedGalaxy.id}
+          token={token}
+          ships={ships}
+          selectedShipId={selectedShip?.id ?? null}
+          onClose={() => setSelectedPlanet(null)}
+          onOpenMiningView={() => {
+            setSitePlanet(selectedPlanet);
+            setSelectedPlanet(null);
+          }}
+          onScanThreats={onScanThreats}
+          onFleetUpdated={onFleetUpdated}
+          onBuildingsUpdated={updateBuildingCount}
+          windowLayout={planetWindowLayout}
+          onWindowLayoutChange={onPlanetWindowLayoutChange}
+          pinned={planetWindowPinned}
+          onTogglePin={onTogglePlanetWindowPin}
+          isAdmin={isAdmin}
+          adminMode={adminMode}
+        />
       )}
 
-      {controlsEnabled && commandDeckHost && createPortal((
-        <section className="command-deck" aria-label="Flight control hotkeys">
-          <div className="command-deck__header">
-            <div>
-              <span className="command-deck__eyebrow">Flight control</span>
-              <strong>{selectedShip?.name ?? "No ship selected"}</strong>
-            </div>
-            <span className="command-deck__mode">{selectedShip?.status ?? "OFFLINE"}</span>
-            <button
-              type="button"
-              className="command-deck__collapse"
-              aria-label={flightControlsOpen ? "Collapse system commands" : "Expand system commands"}
-              aria-expanded={flightControlsOpen}
-              onClick={() => setFlightControlsOpen((open) => !open)}
-            >
-              {flightControlsOpen ? "−" : "+"}
-            </button>
-          </div>
-          <nav className="command-deck__systems" aria-label="Ship systems">
-            {([
-              ["flight", "Flight", hotkeys.systemFlight],
-              ["mining", "Mining", hotkeys.systemMining],
-              ["cargo", "Cargo", hotkeys.systemCargo],
-              ["inventory", "Inventory", hotkeys.systemInventory],
-              ["design", "Design", hotkeys.systemDesign],
-            ] as const).map(([system, label, hotkey]) => (
-              <button
-                key={system}
-                type="button"
-                className={activeFlightSystem === system ? "command-deck__system command-deck__system--active" : "command-deck__system"}
-                aria-pressed={activeFlightSystem === system}
-                onClick={() => {
-                  setActiveFlightSystem(system);
-                  setFlightControlsOpen(true);
-                }}
-              >
-                <kbd>{hotkey}</kbd>
-                <span>{label}</span>
-              </button>
-            ))}
-          </nav>
-          {flightControlsOpen && activeFlightSystem === "flight" && <>
-          <div className="command-deck__actions">
-            <button onClick={targetNextMarker} title={`Target next world (${hotkeys.target})`}>
-              <kbd>{hotkeys.target}</kbd> Target
-            </button>
-            <button
-              onClick={moveSelectedShip}
-              disabled={!selectedShip || !selectedPlanet}
-              title={`Warp to selected world (${hotkeys.warp})`}
-            >
-              <kbd>{hotkeys.warp}</kbd> Warp
-            </button>
-            <button
-              className="command-deck__fire"
-              onClick={fireWeapons}
-              disabled={!selectedShip || !selectedPlanet}
-              title={`Fire training salvo (${hotkeys.fire})`}
-            >
-              <kbd>{hotkeys.fire}</kbd> Fire
-            </button>
-          </div>
-          <div className="command-deck__notice" aria-live="polite">
-            {notice}
-          </div>
-          <div className="command-deck__rotation">
-            <button
-              aria-label="Rotate left"
-              onClick={() =>
-                setRotation((current) => ({ ...current, y: current.y - 8 }))
-              }
-            >
-              ◀
-            </button>
-            <span>Rotate</span>
-            <button
-              aria-label="Rotate right"
-              onClick={() =>
-                setRotation((current) => ({ ...current, y: current.y + 8 }))
-              }
-            >
-              ▶
-            </button>
-          </div>
-          </>}
-          {flightControlsOpen && activeFlightSystem === "mining" && (
-            <div className="command-deck__system-content">
-              <strong>Mining &amp; route protection</strong>
-              {selectedPlanet
-                ? <p>{selectedPlanet.name}: {selectedPlanet.oreReserve > 0 ? `${selectedPlanet.resource} · ${selectedPlanet.oreReserve.toLocaleString()} units estimated` : "No ore detected."}</p>
-                : <p>Select a planet to inspect its mining deposits.</p>}
-              {selectedGalaxy && selectedLane ? (
-                <>
-                  <p>Lane: {selectedLane.from.name} ↔ {selectedLane.to.name}</p>
-                  <button
-                    type="button"
-                    className="command-deck__system-action"
-                    disabled={selectedLane.from.oreReserve === 0 && selectedLane.to.oreReserve === 0}
-                    onClick={() => {
-                      const trapId = `${selectedGalaxy.id}:${selectedLane.id}`;
-                      setMiningTrapLanes((current) => current.includes(trapId)
-                        ? current.filter((id) => id !== trapId)
-                        : [...current, trapId]);
-                    }}
-                  >
-                    {miningTrapLanes.includes(`${selectedGalaxy.id}:${selectedLane.id}`)
-                      ? "Remove lane trap"
-                      : "Set mining route trap"}
-                  </button>
-                  <small>Route traps are a local setup preview and are not saved to the game server.</small>
-                </>
-              ) : (
-                <p>Select a travel lane between planets to configure a mining trap.</p>
-              )}
-            </div>
-          )}
-          {flightControlsOpen && activeFlightSystem === "cargo" && (
-            <div className="command-deck__system-content">
-              <strong>Cargo hold</strong>
-              <p>Cargo rating: {player?.stats.cargo.toLocaleString() ?? "Unavailable"}</p>
-              <small>Live cargo contents and capacity are not included in current ship data.</small>
-            </div>
-          )}
-          {flightControlsOpen && activeFlightSystem === "inventory" && (
-            <div className="command-deck__system-content">
-              <strong>{selectedShip ? `${selectedShip.name} inventory` : "Ship inventory"}</strong>
-              {selectedShip
-                ? <p>Hull {selectedShip.hp.toLocaleString()} / {selectedShip.hpMax.toLocaleString()} · Shield {selectedShip.shield.toLocaleString()}</p>
-                : <p>Select a ship to inspect it.</p>}
-              <small>Item manifest is not available in current ship data.</small>
-            </div>
-          )}
-          {flightControlsOpen && activeFlightSystem === "design" && (
-            <div className="command-deck__system-content">
-              <strong>{selectedShip ? `${selectedShip.name} design` : "Ship design"}</strong>
-              {selectedShip
-                ? <p>Current hull {selectedShip.hpMax.toLocaleString()} · Shield {selectedShip.shield.toLocaleString()}</p>
-                : <p>Select a ship to inspect its design.</p>}
-              <small>Design editing and module data are not available yet.</small>
-            </div>
-          )}
-        </section>
-      ), commandDeckHost)}
+      <div className="galaxy-map__controls">
+        {!sitePlanet && <>
+          <button type="button" aria-label="Zoom out map" disabled={viewport.zoom <= minZoom} onClick={() => setViewport((current) => zoomMap(current, 1 / 1.25, 50, 50, minZoom, halfExtent))}>−</button>
+          <span aria-label="Map zoom">{Math.round(viewport.zoom * 100)}%</span>
+          <button type="button" aria-label="Zoom in map" disabled={viewport.zoom >= MAX_ZOOM} onClick={() => setViewport((current) => zoomMap(current, 1.25, 50, 50, minZoom, halfExtent))}>+</button>
+        </>}
+        <span aria-live="polite">{explorationError ?? notice}</span>
+      </div>
+
+      {shipWindowOpen && selectedShip && !sitePlanet && (
+        <ShipWindow ship={selectedShip} token={token} onFleetUpdated={onFleetUpdated} isActive={isActive} onClose={() => setShipWindowOpen(false)} onLocate={() => locateShip(selectedShip)} />
+      )}
 
       <div className="ship-dock">
         <div className="ship-dock__heading"><span>Your fleet</span><span>{ships.length} vessels</span></div>
         <div className="ship-dock__ships">
           {ships.slice(0, 4).map((ship) => (
-            <button key={ship.id} className={selectedShipId === ship.id ? "ship-card ship-card--selected" : "ship-card"} onClick={() => onSelectShip(ship.id)}>
+            <button key={ship.id} className={selectedShipId === ship.id ? "ship-card ship-card--selected" : "ship-card"}             onClick={() => {
+                          onSelectShip(ship.id);
+              locateShip(ship);
+                          setShipWindowOpen((open) => !(open && selectedShipId === ship.id));
+                        }}>
               <span className="ship-card__icon">{ship.status === "combat" ? "!" : "+"}</span>
-              <span><strong>{ship.name}</strong><small>{ship.status} / {ship.location}</small></span>
+              <span><strong>{ship.name}</strong><small>{ship.status} / {ship.location}{ship.status === "moving" && !ship.movement ? " · route display unavailable" : ""}</small>
+                {ship.status === "moving" && ship.movement && <small><TravelEta movement={ship.movement} isActive={isActive} />{ship.speedRating != null ? ` · Engine ${ship.speedRating}` : ""}</small>}
+                <ShipFuelBar ship={ship} isActive={isActive} />
+              </span>
             </button>
           ))}
         </div>
       </div>
+      {commandDeckHost && createPortal(
+        <div className="galaxy-command-bar__actions" aria-label="Command hotkeys">
+          {hotbarOrder.map((action) => {
+            const item = HOTBAR_ITEMS.find(({ id }) => id === action);
+            if (!item) return null;
+            const isFleetWindow = action === "fleet" && fleetToolWindow === "fleet";
+            const isScannerWindow = action === "scanner" && fleetToolWindow === "scanner";
+            const isInventoryOpen = action === "inventory" && inventoryOpen;
+            return (
+              <button
+                key={action}
+                type="button"
+                data-window-trigger={action === "fleet" || action === "scanner" ? "fleet-tools" : undefined}
+                className={isFleetWindow || isScannerWindow || isInventoryOpen ? "galaxy-command-bar__button--active" : ""}
+                aria-expanded={action === "fleet" ? fleetToolWindow === "fleet"
+                  : action === "scanner" ? fleetToolWindow === "scanner"
+                    : action === "inventory" ? inventoryOpen : undefined}
+                aria-controls={action === "inventory" ? "inventory-side-panel"
+                  : action === "fleet" || action === "scanner" ? "fleet-tool-window" : undefined}
+                aria-keyshortcuts={hotkeys[item.shortcut]}
+                onClick={() => handleHotbarAction(action)}
+              >
+                <kbd>{hotkeys[item.shortcut]}</kbd> {item.label}
+              </button>
+            );
+          })}
+        </div>,
+        commandDeckHost,
+      )}
     </section>
   );
 }

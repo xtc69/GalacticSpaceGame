@@ -3,9 +3,25 @@ export type MapHotkeyAction =
   | "rotateLeft" | "rotateRight" | "zoomIn" | "zoomOut"
   | "selectShip1" | "selectShip2" | "selectShip3" | "selectShip4"
   | "target" | "warp" | "fire"
-  | "systemFlight" | "systemMining" | "systemCargo" | "systemInventory" | "systemDesign";
+  | "systemFlight" | "systemMining" | "systemForge" | "systemArchive" | "systemTrade"
+  | "toggleFleet" | "toggleScanner" | "inventory";
 
 export type MapHotkeys = Record<MapHotkeyAction, string>;
+export type HotbarAction = "fleet" | "scanner" | "ship" | "mine" | "inventory";
+
+export const HOTBAR_ITEMS: Array<{
+  id: HotbarAction;
+  label: string;
+  shortcut: MapHotkeyAction;
+}> = [
+  { id: "fleet", label: "Fleet", shortcut: "toggleFleet" },
+  { id: "scanner", label: "Scan", shortcut: "toggleScanner" },
+  { id: "ship", label: "Ship", shortcut: "selectShip1" },
+  { id: "mine", label: "Mine", shortcut: "systemMining" },
+  { id: "inventory", label: "Inventory", shortcut: "inventory" },
+];
+
+export const DEFAULT_HOTBAR_ORDER: HotbarAction[] = HOTBAR_ITEMS.map(({ id }) => id);
 
 export const DEFAULT_MAP_HOTKEYS: MapHotkeys = {
   panUp: "ArrowUp",
@@ -25,7 +41,10 @@ export const DEFAULT_MAP_HOTKEYS: MapHotkeys = {
   fire: "Space",
   systemFlight: "F1",
   systemMining: "F2",
-  systemCargo: "F3",
-  systemInventory: "F4",
-  systemDesign: "F5",
+  systemForge: "F3",
+  systemArchive: "F4",
+  systemTrade: "F5",
+  toggleFleet: "F",
+  toggleScanner: "S",
+  inventory: "I",
 };

@@ -1,6 +1,9 @@
 import { useState } from "react";
 import type { NearbyPlayer, Player, Ship } from "../api/client";
 import { StatBar } from "./StatBar";
+import { useWindowFrame, type WindowLayout } from "./windowLayout";
+import { useOutsidePointerDown } from "./useOutsidePointerDown";
+import { PinButton } from "./PinButton";
 import "./PlayerStatsPanel.css";
 
 interface PlayerStatsPanelProps {
@@ -11,6 +14,10 @@ interface PlayerStatsPanelProps {
   selectedShip: Ship | null;
   onSelectShip: (id: string) => void;
   onExpandedChange: (expanded: boolean) => void;
+  windowLayout: WindowLayout;
+  onWindowLayoutChange: (layout: WindowLayout) => void;
+  pinned: boolean;
+  onTogglePin: () => void;
 }
 
 export function PlayerStatsPanel({
@@ -21,13 +28,36 @@ export function PlayerStatsPanel({
   selectedShip,
   onSelectShip,
   onExpandedChange,
+  windowLayout,
+  onWindowLayoutChange,
+  pinned,
+  onTogglePin,
 }: PlayerStatsPanelProps) {
   const [collapsed, setCollapsed] = useState(false);
+  const windowFrame = useWindowFrame(windowLayout, onWindowLayoutChange);
+  useOutsidePointerDown(windowFrame.ref, !collapsed && !pinned, () => {
+    setCollapsed(true);
+    onExpandedChange(false);
+  });
   if (!player) return null;
   const { stats } = player;
 
   return (
-    <aside className={`stats-panel ${collapsed ? "stats-panel--collapsed" : ""}`}>
+    <aside
+      className={`stats-panel ${collapsed ? "stats-panel--collapsed" : ""}`}
+      ref={windowFrame.ref}
+      style={windowFrame.style}
+    >
+      <button
+        className="stats-panel__move"
+        type="button"
+        aria-label="Move fleet and status window"
+        data-window-drag-handle
+        onPointerDown={windowFrame.onMoveStart}
+      >
+        ⠿
+      </button>
+      {!collapsed && <PinButton label="fleet and status window" pinned={pinned} onToggle={onTogglePin} className="stats-panel__pin" />}
       <button
         className="stats-panel__toggle"
         type="button"
@@ -72,7 +102,7 @@ export function PlayerStatsPanel({
           <section className="stats-panel__fleet-section" aria-labelledby="uncontrolled-ships-heading">
             <div className="stats-panel__section-title">
               <span id="uncontrolled-ships-heading">Uncontrolled contacts</span>
-              <strong>{nearbyPlayers.reduce((count, contact) => count + contact.ship_count, 0)}</strong>
+              <strong>{nearbyPlayersError ? "--" : nearbyPlayers.reduce((count, contact) => count + contact.ship_count, 0)}</strong>
             </div>
             {nearbyPlayersError ? (
               <p className="stats-panel__contact-empty">{nearbyPlayersError}</p>
@@ -153,11 +183,17 @@ export function PlayerStatsPanel({
               <StatBar variant="defense" leftLabel="Defense" leftValue={stats.defense.toLocaleString()} rightLabel="Rating" rightValue="A" percent={62} />
               <StatBar variant="shield" leftLabel="Shield" leftValue={stats.shield.toLocaleString()} rightLabel="Cap" rightValue="8,000" percent={64} />
               <StatBar variant="cargo" leftLabel="Cargo" leftValue={stats.cargo.toLocaleString()} rightLabel="Cap" rightValue="150,000" percent={(stats.cargo / 150000) * 100} />
-              <StatBar variant="credits" leftLabel="Credits" leftValue={player.credits.toLocaleString()} rightLabel="Level" rightValue={String(player.level)} percent={80} />
+              <StatBar variant="credits" leftLabel="Credits" leftValue={player.credits.toLocaleString()} rightLabel="CC Level" rightValue={String(player.level)} percent={80} />
             </section>
           </div>
         </div>
       )}
+      <button
+        className="window-frame__resize-handle"
+        type="button"
+        aria-label="Resize fleet and status window"
+        onPointerDown={windowFrame.onResizeStart}
+      />
     </aside>
   );
 }

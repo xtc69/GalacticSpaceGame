@@ -150,13 +150,13 @@
 
 .fleet-management__ship-compact:hover {
   border-color: var(--accent);
-  background: rgba(32, 201, 151, 0.1);
+  background: rgba(115, 211, 208, 0.1);
 }
 
 .fleet-management__ship-compact.active {
   border-color: var(--accent);
-  background: rgba(32, 201, 151, 0.2);
-  box-shadow: 0 0 8px rgba(32, 201, 151, 0.2);
+  background: rgba(115, 211, 208, 0.2);
+  box-shadow: 0 0 8px rgba(115, 211, 208, 0.2);
 }
 
 .fleet-management__ship-row {
@@ -227,7 +227,7 @@
 .fleet-management__action-btn {
   padding: 8px;
   background: var(--accent);
-  color: #0a1612;
+  color: #01040a;
   border: none;
   border-radius: 4px;
   font-weight: 600;
@@ -416,12 +416,12 @@
 .fleet-management__input-compact:focus {
   outline: none;
   border-color: var(--accent);
-  background: rgba(32, 201, 151, 0.1);
+  background: rgba(115, 211, 208, 0.1);
 }
 
 .fleet-management__deploy-btn {
   padding: 6px;
-  background: linear-gradient(135deg, #20c997, #51cf66);
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
   color: #000;
   border: none;
   border-radius: 3px;
@@ -460,13 +460,13 @@
 
 .fleet-management__class-mini:hover {
   border-color: var(--accent);
-  background: rgba(32, 201, 151, 0.1);
+  background: rgba(115, 211, 208, 0.1);
 }
 
 .fleet-management__class-mini.active {
   border-color: var(--accent);
-  background: rgba(32, 201, 151, 0.2);
-  box-shadow: 0 0 8px rgba(32, 201, 151, 0.2);
+  background: rgba(115, 211, 208, 0.2);
+  box-shadow: 0 0 8px rgba(115, 211, 208, 0.2);
 }
 
 .fleet-management__class-mini-cost {
@@ -696,10 +696,6 @@
   }
 }
 
-.fleet-management__mining-panel {
-  align-self: start;
-}
-
 .fleet-management__worker-label {
   margin-top: 4px;
   color: var(--text-muted);
@@ -711,7 +707,7 @@
   padding: 8px;
   border: 0;
   border-radius: 4px;
-  background: linear-gradient(135deg, #20c997, #51cf66);
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
   color: #061510;
   cursor: pointer;
   font-size: 11px;
@@ -723,14 +719,60 @@
   opacity: .55;
 }
 
-.fleet-management__mining-warning,
-.fleet-management__mining-note {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.45;
+.fleet-management--window {
+  height: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  background: transparent;
 }
 
-.fleet-management__mining-warning {
-  color: #ffb38f;
+.fleet-management--window .fleet-management__header {
+  display: none;
+}
+
+.fleet-management--window .fleet-management__grid {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.fleet-management--window .fleet-management__left,
+.fleet-management--window .fleet-management__center,
+.fleet-management--window .fleet-management__right {
+  display: flex;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.fleet-management--window .fleet-management__panel {
+  padding: 8px;
+  gap: 6px;
+}
+
+.fleet-management--window .fleet-management__ship-compact {
+  min-height: 0;
+  padding: 6px;
+}
+
+.fleet-management--window .fleet-management__targets-compact {
+  max-height: 140px;
+}
+
+.fleet-management--window-fleet .fleet-management__scanner-panel {
+  display: none;
+}
+
+.fleet-management--window-scanner .fleet-management__left,
+.fleet-management--window-scanner .fleet-management__right {
+  display: none;
+}
+
+.fleet-management--window-scanner .fleet-management__center > .fleet-management__panel:not(.fleet-management__scanner-panel) {
+  display: none;
 }

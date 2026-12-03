@@ -1,16 +1,16 @@
 :root {
-  --app-bg: #0a1612;
-  --panel-bg: #0f1b18;
-  --panel-bg-hover: #132d26;
-  --border: #1a3a32;
-  --track-bg: #091310;
-  --track-border: #20453d;
-  --text-primary: #e8ecf2;
-  --text-muted: #7c8798;
-  --accent: #20c997;
-  --accent-2: #51cf66;
+  --app-bg: #01040a;
+  --panel-bg: rgba(7, 19, 27, .74);
+  --panel-bg-hover: rgba(12, 32, 42, .82);
+  --border: #183443;
+  --track-bg: #030b11;
+  --track-border: #214450;
+  --text-primary: #dce8ed;
+  --text-muted: #8fa9ad;
+  --accent: #73d3d0;
+  --accent-2: #f2c477;
 
-  font: 15px/1.45 system-ui, "Segoe UI", Roboto, sans-serif;
+  font: 18px/1.45 system-ui, "Segoe UI", Roboto, sans-serif;
   color-scheme: dark;
   color: var(--text-primary);
   background: var(--app-bg);
@@ -22,6 +22,11 @@
 
 * {
   box-sizing: border-box;
+  font-family: system-ui, "Segoe UI", Roboto, sans-serif !important;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: Georgia, serif !important;
 }
 
 body {

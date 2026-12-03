@@ -1,10 +1,11 @@
-export const SHIP_DESIGN_BUDGET = 30;
+export const SHIP_DESIGN_BUDGET = 35;
 export const SHIP_DESIGN_LEVELS = [
   "sizeLevel",
   "engineLevel",
   "armorLevel",
   "weaponLevel",
   "cargoLevel",
+  "fuelLevel",
 ];
 
 export function validateShipDesign(input) {
@@ -52,6 +53,7 @@ export function deriveShipDesign(shipClass, levels) {
     cargoCapacity: round(shipClass.base_cargo * (0.4 + size * 0.1 + cargo * 0.15)),
     crewCapacity: round(shipClass.crew_capacity * (0.6 + size * 0.08)),
     speedRating: round((8 + engine * 2) / Math.sqrt(size)),
+    fuelCapacity: levels.fuelLevel * 200,
     buildCost: Math.round(Number(shipClass.build_cost)
       + size * 3000
       + engine * 3500
@@ -75,6 +77,7 @@ export function shipDesignValues(playerId, shipClass, validated) {
     validated.levels.armorLevel,
     validated.levels.weaponLevel,
     validated.levels.cargoLevel,
+    validated.levels.fuelLevel,
     derived.lengthM,
     derived.beamM,
     SHIP_DESIGN_BUDGET,

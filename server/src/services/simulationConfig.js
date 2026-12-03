@@ -22,12 +22,28 @@ export const TICK_INTERVAL_MS = readPositiveNumber(
   1000,
   { integer: true, minimum: 49 },
 );
-export const GAME_TIME_MULTIPLIER = readPositiveNumber("GAME_TIME_MULTIPLIER", 1);
+export const GAME_TIME_MULTIPLIERS = Object.freeze([1, 2, 3, 5, 10]);
+const initialGameTimeMultiplier = readPositiveNumber("GAME_TIME_MULTIPLIER", 3);
+let gameTimeMultiplier = initialGameTimeMultiplier;
+
+export function getGameTimeMultiplier() {
+  return gameTimeMultiplier;
+}
+
+export function setGameTimeMultiplier(multiplier) {
+  if (!GAME_TIME_MULTIPLIERS.includes(multiplier)) return false;
+  gameTimeMultiplier = multiplier;
+  return true;
+}
+
+export function resetGameTimeMultiplier() {
+  gameTimeMultiplier = initialGameTimeMultiplier;
+}
 
 export function getSimulationStatus() {
   return {
     tickIntervalMs: TICK_INTERVAL_MS,
-    timeMultiplier: GAME_TIME_MULTIPLIER,
+    timeMultiplier: getGameTimeMultiplier(),
     ...getServerRuntime(),
   };
 }

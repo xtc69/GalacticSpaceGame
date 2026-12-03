@@ -6,13 +6,14 @@ import "./BalanceTelemetry.css";
 interface BalanceTelemetryProps {
   market: MarketEntry[];
   ships: Ship[];
+  active?: boolean;
 }
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : "An unexpected error occurred.";
 }
 
-export function BalanceTelemetry({ market, ships }: BalanceTelemetryProps) {
+export function BalanceTelemetry({ market, ships, active = true }: BalanceTelemetryProps) {
   const { token } = useAuth();
   const [mining, setMining] = useState<HomeworldMiningStatus | null>(null);
   const [designs, setDesigns] = useState<ShipDesign[]>([]);
@@ -21,7 +22,7 @@ export function BalanceTelemetry({ market, ships }: BalanceTelemetryProps) {
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || !active) return;
     let mounted = true;
     const refresh = async () => {
       const [miningResult, designsResult] = await Promise.allSettled([
@@ -54,7 +55,7 @@ export function BalanceTelemetry({ market, ships }: BalanceTelemetryProps) {
       mounted = false;
       window.clearInterval(interval);
     };
-  }, [token]);
+  }, [active, token]);
 
   const marketSummary = useMemo(() => {
     if (market.length === 0) return null;
@@ -100,11 +101,11 @@ export function BalanceTelemetry({ market, ships }: BalanceTelemetryProps) {
             <>
               <div className="balance-telemetry__metrics">
                 <article><span>Cumulative ore mined</span><strong>{mining.oreMined.toLocaleString()}</strong><small>{mining.resource} · {mining.planetName}</small></article>
-                <article><span>Workers assigned</span><strong>{mining.workersAssigned} / {mining.workersAvailable}</strong><small>{mining.cutterAvailable ? "Laser cutter docked · production active" : "No docked cutter · production paused"}</small></article>
+                <article><span>Mining ship</span><strong>{mining.cutterAvailable ? "Docked" : "Not docked"}</strong><small>{mining.cutterAvailable ? "Laser cutter online · production active" : "No docked cutter · production paused"}</small></article>
                 <article><span>Ore per cycle</span><strong>{mining.cutterAvailable ? mining.orePerCycle.toLocaleString() : "0"}</strong><small>Every {mining.cycleSeconds} game seconds</small></article>
                 <article><span>Estimated hourly output</span><strong>{miningPerGameHour.toLocaleString()}</strong><small>Ore per game hour at current assignment</small></article>
               </div>
-              <p className="balance-telemetry__note">Cumulative ore is persisted. Hourly output is a projection from the current worker assignment and assumes the cutter remains docked; it is not an observed historical rate.</p>
+              <p className="balance-telemetry__note">Cumulative ore is persisted. Hourly output is a projection from the mining ship’s cycle rate and assumes the cutter remains docked.</p>
             </>
           ) : !miningError && <p className="balance-telemetry__muted">Loading mining counters…</p>}
         </section>

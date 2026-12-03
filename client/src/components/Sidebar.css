@@ -1,5 +1,5 @@
 .sidebar {
-  width: 240px;
+  width: 200px;
   background: var(--panel-bg);
   border-right: 1px solid var(--border);
   overflow-y: auto;
@@ -7,7 +7,7 @@
 }
 
 .sidebar__heading {
-  padding: 14px 16px 8px;
+  padding: 10px 12px 8px;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -45,7 +45,7 @@
   display: flex;
   justify-content: space-between;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 200;
 }
 
 .sidebar__item-status {

@@ -1,18 +1,55 @@
 import { useEffect, useState } from "react";
-import { api, fleetApi, type NearbyPlayer, type PlanetMiningStatus, type Ship } from "../api/client";
+import {
+  api,
+  fleetApi,
+  type NearbyPlayer,
+  type HomeworldMiningStatus,
+  type PlanetBuilding,
+  type PlanetBuildingType,
+  type PlanetConstructionStatus,
+  type PlanetMiningStatus,
+  type Ship,
+} from "../api/client";
 import type { Planet } from "./GalaxyMap";
-
-type PlanetPanelTab = "overview" | "mining" | "scouting" | "scanning";
+import { MiningCycleDisplay } from "./MiningCycleDisplay";
+import { useWindowFrame, type WindowLayout } from "./windowLayout";
+import { useOutsidePointerDown } from "./useOutsidePointerDown";
+import { PinButton } from "./PinButton";
 
 interface PlanetCommandPanelProps {
   planet: Planet;
+  miningStatus: HomeworldMiningStatus | null;
+  miningStatusError: string | null;
   galaxyId: number;
   token: string | null;
   ships: Ship[];
+  selectedShipId: string | null;
   onClose: () => void;
+  onOpenMiningView: () => void;
   onScanThreats: () => Promise<NearbyPlayer[]>;
-  onSelectShip: (id: string) => void;
   onFleetUpdated: () => Promise<void>;
+  onBuildingsUpdated: (galaxyId: number, planetId: number, count: number) => void;
+  windowLayout: WindowLayout;
+  onWindowLayoutChange: (layout: WindowLayout) => void;
+  isAdmin: boolean;
+  adminMode: boolean;
+  pinned: boolean;
+  onTogglePin: () => void;
+}
+
+const BUILDING_OPTIONS: Array<{ type: PlanetBuildingType; name: string }> = [
+  { type: "dark_matter_mine", name: "Dark Matter Ore Mine" },
+  { type: "sand_mine", name: "Sand Mine" },
+  { type: "research_lab", name: "Research Lab" },
+  { type: "fuel_factory", name: "Fuel Factory" },
+  { type: "ship_parts", name: "Ship Parts Assembly" },
+  { type: "liquid_extractor", name: "Liquid Extractor" },
+  { type: "colony_center", name: "Colony Center" },
+];
+
+function getBuildingName(building: PlanetBuilding) {
+  return BUILDING_OPTIONS.find((option) => option.type === building.buildingType)?.name
+    ?? "Unknown structure";
 }
 
 function getErrorMessage(error: unknown) {
@@ -21,35 +58,62 @@ function getErrorMessage(error: unknown) {
 
 export function PlanetCommandPanel({
   planet,
+  miningStatus,
+  miningStatusError,
   galaxyId,
   token,
   ships,
+  selectedShipId,
   onClose,
+  onOpenMiningView,
   onScanThreats,
-  onSelectShip,
   onFleetUpdated,
+  onBuildingsUpdated,
+  windowLayout,
+  onWindowLayoutChange,
+  isAdmin,
+  adminMode,
+  pinned,
+  onTogglePin,
 }: PlanetCommandPanelProps) {
-  const [tab, setTab] = useState<PlanetPanelTab>("overview");
+  const windowFrame = useWindowFrame(windowLayout, onWindowLayoutChange, { width: 900, height: 680 });
   const [mining, setMining] = useState<PlanetMiningStatus | null>(null);
-  const [workersAssigned, setWorkersAssigned] = useState(0);
+  const [construction, setConstruction] = useState<PlanetConstructionStatus | null>(null);
+  const [adminOreReserve, setAdminOreReserve] = useState(String(planet.oreReserve));
+  const [adminBuildingSlot, setAdminBuildingSlot] = useState(0);
+  const [adminBuildingType, setAdminBuildingType] = useState<PlanetBuildingType>("dark_matter_mine");
+  const [adminBuildingLevel, setAdminBuildingLevel] = useState(1);
+  const [selectedBuildingType, setSelectedBuildingType] = useState<PlanetBuildingType>("dark_matter_mine");
+  const [selectedBuildSlot, setSelectedBuildSlot] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [working, setWorking] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [constructionLoading, setConstructionLoading] = useState(false);
+  const [constructionWorking, setConstructionWorking] = useState(false);
+  const [adminWorking, setAdminWorking] = useState(false);
   const [contacts, setContacts] = useState<NearbyPlayer[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [constructionError, setConstructionError] = useState<string | null>(null);
+  const [constructionNotice, setConstructionNotice] = useState("");
   const [notice, setNotice] = useState("");
-  const movableCutterAvailable = ships.some(
-    (ship) => ship.miningTool === "laser_cutter" && ["docked", "idle"].includes(ship.status),
-  );
+  const selectedShip = ships.find((ship) => ship.id === selectedShipId);
 
   useEffect(() => {
-    setTab("overview");
     setMining(null);
-    setWorkersAssigned(0);
+    setConstruction(null);
+    setAdminOreReserve(String(planet.oreReserve));
+    setAdminBuildingSlot(0);
+    setAdminBuildingType("dark_matter_mine");
+    setAdminBuildingLevel(1);
+    setSelectedBuildSlot(null);
     setContacts(null);
     setError(null);
+    setConstructionError(null);
+    setConstructionNotice("");
     setNotice("");
-  }, [galaxyId, planet.id]);
+  }, [galaxyId, planet.id, planet.oreReserve]);
+
+  useOutsidePointerDown(windowFrame.ref, !pinned, onClose, ".galaxy-map__navigation");
 
   useEffect(() => {
     if (!token) {
@@ -62,7 +126,7 @@ export function PlanetCommandPanel({
       .then((status) => {
         if (cancelled) return;
         setMining(status);
-        setWorkersAssigned(status.workersAssigned);
+        setAdminOreReserve(String(status.oreReserve));
         setError(null);
       })
       .catch((loadError: unknown) => {
@@ -77,6 +141,130 @@ export function PlanetCommandPanel({
     };
   }, [galaxyId, planet.id, token]);
 
+  useEffect(() => {
+    if (!token) {
+      setConstructionError("Sign in to load planet construction.");
+      return;
+    }
+    let cancelled = false;
+    setConstructionLoading(true);
+    api.planetConstruction(token, galaxyId, planet.id)
+      .then((status) => {
+        if (cancelled) return;
+        setConstruction(status);
+        onBuildingsUpdated(galaxyId, planet.id, status.buildings.length);
+        setConstructionError(null);
+      })
+      .catch((loadError: unknown) => {
+        if (cancelled) return;
+        setConstructionError(getErrorMessage(loadError));
+      })
+      .finally(() => {
+        if (!cancelled) setConstructionLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [galaxyId, onBuildingsUpdated, planet.id, token]);
+
+  async function placeBuilding(slotIndex: number, buildingType: PlanetBuildingType) {
+    if (!token || !construction?.owned) return;
+    setConstructionWorking(true);
+    setConstructionError(null);
+    setConstructionNotice("");
+    try {
+      const updated = await api.placePlanetBuilding(
+        token,
+        galaxyId,
+        planet.id,
+        slotIndex,
+        buildingType,
+      );
+      setConstruction(updated);
+      setSelectedBuildSlot(null);
+      onBuildingsUpdated(galaxyId, planet.id, updated.buildings.length);
+      const placed = updated.buildings.find((building) => building.slotIndex === slotIndex);
+      setConstructionNotice(placed
+        ? `${getBuildingName(placed)} is now level ${placed.level}.`
+        : "Construction saved.");
+    } catch (buildError) {
+      setConstructionError(getErrorMessage(buildError));
+    } finally {
+      setConstructionWorking(false);
+    }
+  }
+
+  async function setAdminOre() {
+    if (!token || !isAdmin || !adminMode) return;
+    const oreReserve = Number(adminOreReserve);
+    if (!Number.isSafeInteger(oreReserve) || oreReserve < 0 || oreReserve > 1_000_000_000) {
+      setError("Ore reserve must be a whole number from 0 to 1,000,000,000.");
+      return;
+    }
+    setAdminWorking(true);
+    setError(null);
+    try {
+      const result = await api.adminSetPlanetOre(token, galaxyId, planet.id, oreReserve);
+      setMining((current) => current ? {
+        ...current,
+        oreReserve: result.oreReserve,
+        mineable: result.oreReserve > 0,
+      } : current);
+      setAdminOreReserve(String(result.oreReserve));
+      setNotice(`Admin set ${planet.name} reserve to ${result.oreReserve.toLocaleString()}.`);
+    } catch (adminError) {
+      setError(getErrorMessage(adminError));
+    } finally {
+      setAdminWorking(false);
+    }
+  }
+
+  async function setAdminBuilding() {
+    if (!token || !isAdmin || !adminMode || !construction) return;
+    setAdminWorking(true);
+    setConstructionError(null);
+    setConstructionNotice("");
+    try {
+      const updated = await api.adminSetPlanetBuilding(
+        token,
+        galaxyId,
+        planet.id,
+        adminBuildingSlot,
+        adminBuildingType,
+        adminBuildingLevel,
+      );
+      setConstruction(updated);
+      onBuildingsUpdated(galaxyId, planet.id, updated.buildings.length);
+      setConstructionNotice(`Test structure set in slot ${adminBuildingSlot + 1} at level ${adminBuildingLevel}.`);
+    } catch (adminError) {
+      setConstructionError(getErrorMessage(adminError));
+    } finally {
+      setAdminWorking(false);
+    }
+  }
+
+  async function removeAdminBuilding() {
+    if (!token || !isAdmin || !adminMode || !construction) return;
+    setAdminWorking(true);
+    setConstructionError(null);
+    setConstructionNotice("");
+    try {
+      const updated = await api.adminRemovePlanetBuilding(
+        token,
+        galaxyId,
+        planet.id,
+        adminBuildingSlot,
+      );
+      setConstruction(updated);
+      onBuildingsUpdated(galaxyId, planet.id, updated.buildings.length);
+      setConstructionNotice(`Test structure removed from slot ${adminBuildingSlot + 1}.`);
+    } catch (adminError) {
+      setConstructionError(getErrorMessage(adminError));
+    } finally {
+      setAdminWorking(false);
+    }
+  }
+
   async function refreshMiningStatus() {
     if (!token) {
       setError("Sign in to load planet operations.");
@@ -87,7 +275,6 @@ export function PlanetCommandPanel({
     try {
       const status = await api.planetMining(token, galaxyId, planet.id);
       setMining(status);
-      setWorkersAssigned(status.workersAssigned);
     } catch (loadError) {
       setError(getErrorMessage(loadError));
     } finally {
@@ -95,45 +282,23 @@ export function PlanetCommandPanel({
     }
   }
 
-  async function dispatchCutter() {
+  async function dispatchShip() {
     if (!token) {
       setError("Sign in to dispatch a ship.");
       return;
     }
-    const cutter = ships.find(
-      (ship) => ship.miningTool === "laser_cutter" && ["docked", "idle"].includes(ship.status),
-    );
-    if (!cutter) {
-      setError("No docked or idle laser-cutter ship is available to dispatch.");
+    if (!selectedShip || !["docked", "idle"].includes(selectedShip.status)) {
+      setError("Select a docked or idle ship to dispatch.");
       return;
     }
     setWorking(true);
     setError(null);
     try {
-      const result = await fleetApi.move(token, cutter.id, planet.x, planet.y, planet.name);
-      onSelectShip(cutter.id);
+      const result = await fleetApi.moveToPlanet(token, selectedShip.id, galaxyId, planet.id);
       await onFleetUpdated();
-      setNotice(result.message || `${cutter.name} dispatched to ${planet.name}.`);
+      setNotice(result.message);
     } catch (moveError) {
       setError(getErrorMessage(moveError));
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  async function assignWorkers() {
-    if (!token || !mining) return;
-    setWorking(true);
-    setError(null);
-    setNotice("");
-    try {
-      await api.assignPlanetMiningWorkers(token, galaxyId, planet.id, workersAssigned);
-      await refreshMiningStatus();
-      setNotice(workersAssigned > 0
-        ? `${workersAssigned} workers assigned to ${planet.name}.`
-        : `Mining paused at ${planet.name}.`);
-    } catch (assignError) {
-      setError(getErrorMessage(assignError));
     } finally {
       setWorking(false);
     }
@@ -145,6 +310,7 @@ export function PlanetCommandPanel({
     try {
       setContacts(await onScanThreats());
     } catch (scanError) {
+      setContacts(null);
       setError(getErrorMessage(scanError));
     } finally {
       setScanning(false);
@@ -152,51 +318,265 @@ export function PlanetCommandPanel({
   }
 
   return (
-    <aside className="planet-panel planet-panel--command" aria-label={`${planet.name} command system`}>
-      <button className="planet-panel__close" onClick={onClose} aria-label="Close planet details">×</button>
-      <div className={`planet-panel__sigil planet-panel__sigil--${planet.type}`}>{String(planet.id).padStart(2, "0")}</div>
-      <div className="planet-panel__eyebrow">Planet command / {planet.type}</div>
-      <h2>{planet.name}</h2>
-      <p className="planet-panel__type">{planet.resource} · Level {planet.level}</p>
-      <nav className="planet-panel__tabs" aria-label="Planet operations">
-        {([
-          ["overview", "Overview"],
-          ["mining", "Mining"],
-          ["scouting", "Scouting"],
-          ["scanning", "Scanning"],
-        ] as const).map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            className={tab === value ? "planet-panel__tab planet-panel__tab--active" : "planet-panel__tab"}
-            aria-pressed={tab === value}
-            onClick={() => setTab(value)}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
-
-      {tab === "overview" && (
-        <>
+    <aside
+      className="planet-panel planet-panel--command planet-panel--workspace"
+      role="dialog"
+      aria-labelledby="planet-workspace-title"
+      ref={windowFrame.ref}
+      style={windowFrame.style}
+      onWheel={(event) => event.stopPropagation()}
+    >
+      <header
+        className="planet-panel__workspace-header"
+        onPointerDown={windowFrame.onMoveStart}
+      >
+        <div className="planet-panel__workspace-identity">
+          <div className={`planet-panel__sigil planet-panel__sigil--${planet.type}`} aria-hidden="true">
+            {String(planet.id).padStart(2, "0")}
+          </div>
+          <div>
+            <div className="planet-panel__eyebrow">Planet operations / {planet.type}</div>
+            <h2 id="planet-workspace-title">{planet.name}</h2>
+            <p className="planet-panel__type">{planet.resource} · {planet.resourceRarity} · Planet Level {planet.level}</p>
+          </div>
+        </div>
+        <div className="planet-panel__workspace-tier">
+          <span>LOCATION TIER</span>
+          <strong className={`planet-panel__zone planet-panel__zone--${planet.zoneLevel}`}>
+            {["Low", "Guarded", "Danger", "Extreme", "Black Hole"][planet.zoneLevel - 1] ?? "Unknown"}
+          </strong>
+          <small>Zone Level {planet.zoneLevel} · {planet.activity}</small>
+        </div>
+        <PinButton label="planet operations window" pinned={pinned} onToggle={onTogglePin} />
+        <button className="planet-panel__close" onClick={onClose} aria-label="Close planet details">×</button>
+      </header>
+      {error && <p className="planet-panel__error planet-panel__operation-error" role="alert">{error}</p>}
+      <div className="planet-panel__workspace-body">
+        <section className="planet-panel__operation planet-panel__overview" aria-label="Planet overview" tabIndex={0}>
+          <div className="planet-panel__operation-head"><strong>Planet overview</strong></div>
           <div className={`planet-panel__zone planet-panel__zone--${planet.zoneLevel}`}>
             <span>Zone Level {planet.zoneLevel}</span>
-            <strong>{["Safe", "Low Risk", "Risky", "Hostile", "Lose Everything"][planet.zoneLevel - 1]}</strong>
+            <strong>{["Low", "Guarded", "Danger", "Extreme", "Black Hole"][planet.zoneLevel - 1]}</strong>
             <small>{planet.activity}</small>
           </div>
           <div className="planet-panel__stats">
             <div><span>Environment</span><strong>{planet.environment}</strong></div>
             <div><span>Weather</span><strong>{planet.weather}</strong></div>
+            <div><span>System level</span><strong>Level {planet.systemLevel}</strong></div>
+            <div><span>Security tier</span><strong>{planet.securityTier}</strong></div>
             <div><span>Population</span><strong>{planet.population.toLocaleString()}</strong></div>
-            <div><span>Build slots</span><strong>{planet.usedSlots} / {planet.buildingSlots}</strong></div>
-            <div><span>Resource</span><strong>{planet.oreReserve > 0 ? planet.resource : "None detected"}</strong></div>
+            <div><span>Mining ship</span><strong>{mining ? mining.cutterAvailable ? "At site" : "Not present" : loading ? "Loading…" : "Unavailable"}</strong></div>
+            <div><span>Build slots</span><strong>{construction ? `${construction.buildings.length} / ${construction.capacity}` : constructionLoading ? "Loading…" : `${planet.buildingSlots} total`}</strong></div>
+            <div><span>Mineral</span><strong>{planet.resource} · {planet.resourceRarity}</strong></div>
+            <div><span>Reserve</span><strong>{(mining?.oreReserve ?? planet.oreReserve).toLocaleString()}</strong></div>
           </div>
           <p className="planet-panel__status"><i className="status-pulse" />{planet.controlled ? "Under your control" : "Unclaimed territory"}</p>
-        </>
-      )}
+          <button className="planet-panel__operation-button" type="button" onClick={dispatchShip}
+            disabled={working || !selectedShip || !["docked", "idle"].includes(selectedShip.status)}>
+            {working ? "Dispatching…" : "Fly selected ship to planet"}
+          </button>
+          <button className="planet-panel__operation-button" type="button" onClick={onOpenMiningView}>
+            Open planet mining view
+          </button>
+          {isAdmin && adminMode && (
+            <section className="planet-panel__admin-lab" aria-label="Admin balance testing tools">
+              <div className="planet-panel__operation-head">
+                <strong>Admin balance lab</strong>
+                <span>TEST MODE</span>
+              </div>
+              <p>Changes affect this planet’s live reserve. Building tests on unclaimed worlds are cleared when a player claims them.</p>
+              <label>
+                Ore reserve
+                <input
+                  type="number"
+                  min={0}
+                  max={1_000_000_000}
+                  step={1}
+                  value={adminOreReserve}
+                  onChange={(event) => setAdminOreReserve(event.target.value)}
+                />
+              </label>
+              <button
+                className="planet-panel__operation-button"
+                type="button"
+                onClick={setAdminOre}
+                disabled={adminWorking || loading}
+              >
+                {adminWorking ? "Applying…" : "Set ore reserve"}
+              </button>
+              <div className="planet-panel__admin-building">
+                <label>
+                  Test structure
+                  <select
+                    value={adminBuildingType}
+                    onChange={(event) => {
+                      const option = BUILDING_OPTIONS.find((candidate) => candidate.type === event.target.value);
+                      if (option) setAdminBuildingType(option.type);
+                    }}
+                  >
+                    {BUILDING_OPTIONS.map((option) => (
+                      <option key={option.type} value={option.type}>{option.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Slot
+                  <select
+                    value={adminBuildingSlot}
+                    onChange={(event) => {
+                      const slotIndex = Number(event.target.value);
+                      setAdminBuildingSlot(slotIndex);
+                      const building = construction?.buildings.find((item) => item.slotIndex === slotIndex);
+                      if (building) {
+                        setAdminBuildingType(building.buildingType);
+                        setAdminBuildingLevel(building.level);
+                      } else {
+                        setAdminBuildingLevel(1);
+                      }
+                    }}
+                  >
+                    {Array.from({ length: construction?.capacity ?? planet.buildingSlots }, (_, index) => (
+                      <option key={index} value={index}>Slot {index + 1}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Level
+                  <input
+                    type="number"
+                    min={1}
+                    max={255}
+                    step={1}
+                    value={adminBuildingLevel}
+                    onChange={(event) => setAdminBuildingLevel(Number(event.target.value))}
+                  />
+                </label>
+              </div>
+              <div className="planet-panel__admin-actions">
+                <button className="planet-panel__operation-button" type="button" onClick={setAdminBuilding} disabled={adminWorking || constructionLoading || !construction}>
+                  Apply test structure
+                </button>
+                <button
+                  className="planet-panel__operation-button planet-panel__operation-button--muted"
+                  type="button"
+                  onClick={removeAdminBuilding}
+                  disabled={adminWorking || constructionLoading || !construction?.buildings.some((building) => building.slotIndex === adminBuildingSlot)}
+                >
+                  Clear slot
+                </button>
+              </div>
+            </section>
+          )}
+        </section>
 
-      {tab === "mining" && (
-        <section className="planet-panel__operation" aria-label="Mining operation">
+        <section className="planet-panel__operation planet-panel__construction" aria-label="Planet building slots" tabIndex={0}>
+          <div className="planet-panel__operation-head">
+            <strong>Colony construction</strong>
+            <span>{construction ? `${construction.buildings.length} / ${construction.capacity} slots used` : `${planet.buildingSlots} slots`}</span>
+          </div>
+          {constructionLoading && <p>Loading saved colony layout…</p>}
+          {constructionError && <p className="planet-panel__error" role="alert">{constructionError}</p>}
+          {construction && !construction.owned && (
+            <p className="planet-panel__muted">This world is unclaimed. Construction is available only on planets you own.</p>
+          )}
+          {construction?.owned && (
+            <>
+              <p>Choose an open slot and place a structure. Planet layouts are saved to your account.</p>
+              <div
+                className="planet-panel__building-slots"
+                role="list"
+                aria-label={`${construction.capacity} building slots`}
+              >
+                {Array.from({ length: construction.capacity }, (_, index) => {
+                  const building = construction.buildings.find((item) => item.slotIndex === index);
+                  const selected = selectedBuildSlot === index;
+                  return (
+                    <article
+                      key={index}
+                      className={`planet-panel__building-slot${building ? " planet-panel__building-slot--reserved" : ""}${selected ? " planet-panel__building-slot--selected" : ""}`}
+                      role="listitem"
+                      aria-label={`Slot ${index + 1}: ${building ? getBuildingName(building) : "available"}`}
+                    >
+                      <span>Slot {String(index + 1).padStart(2, "0")}</span>
+                      {building ? (
+                        <>
+                          <strong>{getBuildingName(building)}</strong>
+                          <small>Level {building.level} · online</small>
+                          {building.buildingType === "colony_center" && building.level === 1 && (
+                            <button
+                              className="planet-panel__slot-action"
+                              type="button"
+                              onClick={() => placeBuilding(index, "colony_center")}
+                              disabled={constructionWorking}
+                            >
+                              Upgrade to Level 2
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <button
+                          className="planet-panel__slot-select"
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => setSelectedBuildSlot(index)}
+                          disabled={constructionWorking}
+                        >
+                          {selected ? "Selected" : "Open build slot"}
+                        </button>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+              <div className="planet-panel__build-controls">
+                <label htmlFor="planet-building-type">Structure</label>
+                <select
+                  id="planet-building-type"
+                  value={selectedBuildingType}
+                  onChange={(event) => setSelectedBuildingType(event.target.value as PlanetBuildingType)}
+                  disabled={constructionWorking}
+                >
+                  {BUILDING_OPTIONS.map((option) => (
+                    <option
+                      key={option.type}
+                      value={option.type}
+                      disabled={(option.type === "liquid_extractor" && !construction.buildings.some(
+                        (building) => building.buildingType === "colony_center" && building.level >= 2,
+                      )) || (option.type === "colony_center" && construction.buildings.some(
+                        (building) => building.buildingType === "colony_center",
+                      ))}
+                    >
+                      {option.name}{option.type === "liquid_extractor" && !construction.buildings.some(
+                        (building) => building.buildingType === "colony_center" && building.level >= 2,
+                      ) ? " · Colony Center Lv. 2 required" : ""}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="planet-panel__operation-button"
+                  type="button"
+                  onClick={() => selectedBuildSlot !== null && placeBuilding(selectedBuildSlot, selectedBuildingType)}
+                  disabled={
+                    selectedBuildSlot === null
+                    || constructionWorking
+                    || (selectedBuildingType === "liquid_extractor" && !construction.buildings.some(
+                      (building) => building.buildingType === "colony_center" && building.level >= 2,
+                    ))
+                    || (selectedBuildingType === "colony_center" && construction.buildings.some(
+                      (building) => building.buildingType === "colony_center",
+                    ))
+                  }
+                >
+                  {constructionWorking ? "Saving…" : "Build in selected slot"}
+                </button>
+              </div>
+              <p className="planet-panel__muted">Buildings are free in this preview of the colony economy. Credit costs will be added when prices are defined.</p>
+            </>
+          )}
+          {constructionNotice && <p className="planet-panel__notice" role="status">{constructionNotice}</p>}
+        </section>
+
+        <section className="planet-panel__operation" aria-label="Mining operation" tabIndex={0}>
           <div className="planet-panel__operation-head">
             <strong>Ore extraction</strong>
             <button type="button" onClick={refreshMiningStatus} disabled={loading || working}>Refresh</button>
@@ -208,71 +588,47 @@ export function PlanetCommandPanel({
                 <div><span>Deposit</span><strong>{mining.mineable ? mining.resource : "Depleted"}</strong></div>
                 <div><span>Reserve remaining</span><strong>{mining.oreReserve.toLocaleString()}</strong></div>
                 <div><span>Extracted</span><strong>{mining.oreMined.toLocaleString()}</strong></div>
-                <div><span>Mining rate</span><strong>{mining.orePerCycle} ore / 10 sec</strong></div>
+                <div><span>Ship extraction</span><strong>{mining.orePerCycle} ore / 10 sec</strong></div>
                 <div><span>Cutter at site</span><strong>{mining.cutterAvailable ? "Ready" : "Required"}</strong></div>
               </div>
-              {!mining.cutterAvailable && mining.mineable && (
-                <>
-                  {movableCutterAvailable ? (
-                    <button
-                      className="planet-panel__operation-button"
-                      type="button"
-                      onClick={dispatchCutter}
-                      disabled={working}
-                    >
-                      {working ? "Dispatching…" : "Dispatch laser cutter"}
-                    </button>
-                  ) : (
-                    <p className="planet-panel__muted">A laser-cutter ship must be docked here. No docked or idle cutter is currently available.</p>
-                  )}
-                </>
-              )}
-              {mining.cutterAvailable && mining.mineable && (
-                <div className="planet-panel__worker-controls">
-                  <label htmlFor="planet-mining-workers">Workers (max {mining.workersAvailable})</label>
-                  <input
-                    id="planet-mining-workers"
-                    type="number"
-                    min={0}
-                    max={mining.workersAvailable}
-                    step={1}
-                    value={workersAssigned}
-                    onChange={(event) => setWorkersAssigned(Math.max(0, Math.min(mining.workersAvailable, Number(event.target.value))))}
-                  />
-                  <button
-                    className="planet-panel__operation-button"
-                    type="button"
-                    onClick={assignWorkers}
-                    disabled={working || loading || workersAssigned > mining.workersAvailable}
-                  >
-                    {working ? "Saving…" : "Assign workers"}
-                  </button>
-                </div>
-              )}
+              <MiningCycleDisplay
+                resource={mining.resource}
+                active={mining.orePerCycle > 0 && mining.cutterAvailable && mining.mineable}
+                elapsedGameSeconds={mining.cycleElapsedSeconds}
+                cycleSeconds={mining.cycleSeconds}
+                timeMultiplier={mining.timeMultiplier}
+              />
+              {mining.mineable && <p className="planet-panel__muted">Open the planet mining view to scan for ore and select a rock. A laser cutter is required to mine.</p>}
               {!mining.mineable && <p className="planet-panel__muted">No mineable reserve remains at this planet.</p>}
             </>
           )}
-          {error && <p className="planet-panel__error" role="alert">{error}</p>}
           {notice && <p className="planet-panel__notice" role="status">{notice}</p>}
+          <section aria-label="Mining totals across all planets">
+            <div className="planet-panel__operation-head"><strong>Mining totals · all planets</strong></div>
+            <p className="planet-panel__muted">Cumulative mined and current output per 10 game seconds. Building production is not simulated yet.</p>
+            {miningStatusError && <p className="planet-panel__error" role="alert">{miningStatusError}</p>}
+            {miningStatus?.resourceSummary?.length ? (
+              <div className="planet-panel__stats">
+                {miningStatus.resourceSummary.map(({ resource, totalMined, orePerCycle }) => (
+                  <div key={resource}>
+                    <span>{resource}</span>
+                    <strong>{totalMined.toLocaleString()} mined · +{orePerCycle.toLocaleString()}/10s</strong>
+                  </div>
+                ))}
+              </div>
+            ) : !miningStatusError && <p className="planet-panel__muted">{miningStatus ? "No mined resources" : "Loading mining totals…"}</p>}
+          </section>
         </section>
-      )}
 
-      {tab === "scouting" && (
-        <section className="planet-panel__operation">
-          <strong>Scouting report</strong>
-          <p>Review this world’s environment, activity zone, and available build capacity before committing a fleet.</p>
-          <button className="planet-panel__operation-button" type="button" onClick={() => setTab("overview")}>Review planet profile</button>
-        </section>
-      )}
-
-      {tab === "scanning" && (
-        <section className="planet-panel__operation">
-          <strong>Threat scan</strong>
-          <p>Scan active fleet contacts reported by the game server.</p>
+        <section className="planet-panel__operation" aria-label="Threat scan" tabIndex={0}>
+          <div className="planet-panel__operation-head">
+            <strong>Threat scan</strong>
+            {contacts && <span>{contacts.length} contacts</span>}
+          </div>
+          <p>Player contacts are unavailable until alliances or groups are implemented.</p>
           <button className="planet-panel__operation-button" type="button" onClick={scanForThreats} disabled={scanning}>
             {scanning ? "Scanning…" : "Scan for threats"}
           </button>
-          {error && <p className="planet-panel__error" role="alert">{error}</p>}
           {contacts && (
             <div className="planet-panel__contacts" aria-live="polite">
               {contacts.length === 0
@@ -286,7 +642,13 @@ export function PlanetCommandPanel({
             </div>
           )}
         </section>
-      )}
+      </div>
+      <button
+        className="window-frame__resize-handle"
+        type="button"
+        aria-label="Resize planet operations window"
+        onPointerDown={windowFrame.onResizeStart}
+      />
     </aside>
   );
 }

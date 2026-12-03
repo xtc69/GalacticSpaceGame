@@ -11,6 +11,7 @@ import {
   verifyToken,
 } from "../auth.js";
 import { allocateHomeworld, provisionStartingAssets } from "../services/homeworld.js";
+import { STARTING_PLAYER_PROFILE } from "../services/experience.js";
 
 const router = Router();
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync(randomUUID(), 12);
@@ -38,14 +39,30 @@ router.post("/register", async (req, res) => {
 
     await withTransaction(async (connection) => {
       await connection.execute(
-        `INSERT INTO players (id, username, passwordHash, credits, \`rank\`, level, guild)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [id, username, passwordHash, 33_866_871, "Commander", 37, "Guild 435"],
+        `INSERT INTO players
+          (id, username, passwordHash, credits, \`rank\`, level, experience_points, guild)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          username,
+          passwordHash,
+          STARTING_PLAYER_PROFILE.credits,
+          STARTING_PLAYER_PROFILE.rank,
+          STARTING_PLAYER_PROFILE.level,
+          STARTING_PLAYER_PROFILE.experiencePoints,
+          STARTING_PLAYER_PROFILE.guild,
+        ],
       );
       await connection.execute(
         `INSERT INTO player_stats (player_id, attack, defense, shield, cargo)
          VALUES (?, ?, ?, ?, ?)`,
-        [id, 8420, 6310, 5120, 92000],
+        [
+          id,
+          STARTING_PLAYER_PROFILE.stats.attack,
+          STARTING_PLAYER_PROFILE.stats.defense,
+          STARTING_PLAYER_PROFILE.stats.shield,
+          STARTING_PLAYER_PROFILE.stats.cargo,
+        ],
       );
       const homeworld = await allocateHomeworld(connection, id);
       await provisionStartingAssets(connection, id, homeworld);

@@ -4,7 +4,8 @@
   right: 0;
   bottom: 0;
   width: 320px;
-  background: rgba(8, 23, 34, .97);
+  background: rgba(8, 23, 34, .76);
+  backdrop-filter: blur(10px);
   border-left: 1px solid rgba(91, 157, 182, .4);
   padding: 56px 16px 16px;
   flex-shrink: 0;
@@ -35,6 +36,22 @@
   font-size: 14px;
   font-weight: 600;
 }
+
+.stats-panel__move {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(115, 211, 208, .28);
+  background: rgba(115, 211, 208, .06);
+  color: #82dce2;
+  cursor: move;
+  touch-action: none;
+}
+
+.stats-panel__move:hover { border-color: #73d3d0; background: rgba(115, 211, 208, .14); }
+.stats-panel__pin { position: absolute; top: 12px; right: 46px; width: 28px; height: 28px; }
 
 .stats-panel__toggle > span:first-child {
   color: #82dce2;

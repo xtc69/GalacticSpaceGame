@@ -1,0 +1,215 @@
+.planet-site {
+  position: absolute;
+  z-index: 1;
+  inset: 145px 28px 125px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 290px);
+  gap: 12px;
+  min-height: 0;
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.planet-site__field {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  border: 1px solid rgba(115, 211, 208, .25);
+  background: radial-gradient(circle at center, rgba(47, 105, 117, .26), rgba(4, 17, 26, .8) 65%);
+}
+.planet-site__field:active { cursor: grabbing; }
+
+.planet-site__rock {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.planet-site__rock-visual {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 1px solid rgba(255, 255, 255, .6);
+  border-radius: 50%;
+  background: var(--rock-color);
+  box-shadow: 0 0 10px var(--rock-color);
+  animation: planet-rock-pulse 7s ease-in-out infinite;
+}
+@keyframes planet-rock-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.12); }
+}
+.planet-site__rock::after { content: ""; position: absolute; inset: -8px; }
+.planet-site__rock:hover, .planet-site__rock:focus-visible, .planet-site__rock--focused {
+  outline: 2px solid #e6c382;
+  outline-offset: 3px;
+}
+.planet-site__rock--mining { outline: 2px solid #8de7bf; outline-offset: 3px; }
+.planet-site__ore-color { --rock-color: #a4b2bc; }
+.planet-site__ore-color[data-resource="Titanium"] { --rock-color: #e9af62; }
+.planet-site__ore-color[data-resource="Helium-3"] { --rock-color: #5bc4ce; }
+.planet-site__ore-color[data-resource="Crystals"] { --rock-color: #b998e8; }
+.planet-site__ore-color[data-resource="Dark matter"] { --rock-color: #e97c7c; }
+.planet-site__stage {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  aspect-ratio: 1;
+  max-width: 100%;
+  transform: translateX(-50%);
+}
+.planet-site__route { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.planet-site__route line { stroke: rgba(141, 231, 191, .7); stroke-width: .3; stroke-dasharray: 1.5 1; }
+.planet-site__ship {
+  position: absolute;
+  z-index: 1;
+  transform: translate(-50%, -50%);
+  color: #a8f1dc;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: planet-ship-arrive .8s ease-out;
+}
+.planet-site__ship span { color: #fff0bb; }
+.planet-site__ship--departing { animation: planet-ship-depart .8s ease-in forwards; }
+@keyframes planet-ship-arrive {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes planet-ship-depart {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .planet-site__ship, .planet-site__rock-visual { animation: none; }
+}
+
+.rock-map {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: #07121b;
+  color: #e4f3f4;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.rock-map__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 22px;
+  border-bottom: 1px solid rgba(115, 211, 208, .3);
+  background: #091c27;
+}
+.rock-map__header small { color: #83b8b8; letter-spacing: 1px; }
+.rock-map__header h2 { margin: 2px 0 0; font: 22px Georgia, serif; }
+.rock-map__header button {
+  padding: 9px 12px;
+  border: 1px solid rgba(115, 211, 208, .5);
+  background: #0b2732;
+  color: #c6e8e5;
+  cursor: pointer;
+  font: inherit;
+}
+.rock-map__body { display: grid; grid-template-columns: minmax(0, 1fr) 270px; min-height: 0; }
+.rock-map__chart {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: radial-gradient(ellipse at center, rgba(42, 105, 117, .25), transparent 70%),
+    linear-gradient(rgba(109, 205, 211, .08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(109, 205, 211, .08) 1px, transparent 1px), #07121b;
+  background-size: auto, 48px 48px, 48px 48px, auto;
+}
+.rock-map__rock {
+  position: absolute;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  min-width: 72px;
+  padding: 6px;
+  transform: translate(-50%, -50%);
+  border: 1px solid transparent;
+  background: transparent;
+  color: #e4f3f4;
+  cursor: pointer;
+  font: inherit;
+}
+.rock-map__rock:hover, .rock-map__rock:focus-visible, .rock-map__rock--focused {
+  border-color: #e6c382;
+  background: rgba(15, 33, 39, .9);
+}
+.rock-map__rock--mining { outline: 2px solid #8de7bf; outline-offset: 3px; }
+.rock-map__rock-circle {
+  width: 32px;
+  height: 32px;
+  border: 2px solid rgba(255, 255, 255, .65);
+  border-radius: 50%;
+  background: var(--rock-color);
+  box-shadow: 0 0 18px var(--rock-color);
+}
+.rock-map__rock--color-0 { --rock-color: #e9af62; }
+.rock-map__rock--color-1 { --rock-color: #5bc4ce; }
+.rock-map__rock--color-2 { --rock-color: #b998e8; }
+.rock-map__rock--color-3 { --rock-color: #e97c7c; }
+.rock-map__rock--color-4 { --rock-color: #8bcf86; }
+.rock-map__console { border-width: 0 0 0 1px; }
+
+.planet-site__console {
+  overflow-y: auto;
+  padding: 14px;
+  border: 1px solid rgba(115, 211, 208, .3);
+  background: rgba(5, 16, 25, .95);
+  color: #a4bfc3;
+  touch-action: pan-y;
+}
+.planet-site__console-head { display: grid; gap: 10px; }
+.planet-site__console strong { display: block; color: #e4f3f4; }
+.planet-site__console small { display: block; color: #91aeb6; }
+.planet-site__console button {
+  padding: 8px;
+  border: 1px solid rgba(115, 211, 208, .45);
+  background: rgba(115, 211, 208, .1);
+  color: #c6e8e5;
+  cursor: pointer;
+  font: inherit;
+}
+.planet-site__console button:disabled { opacity: .55; cursor: not-allowed; }
+.planet-site__target { display: grid; gap: 10px; margin-top: 16px; }
+.planet-site__rock-list { margin-top: 16px; }
+.planet-site__rock-list h2 { margin: 0 0 8px; color: #e4f3f4; font-size: 13px; }
+.planet-site__ore-filter { display: grid; gap: 5px; margin-bottom: 10px; }
+.planet-site__ore-filter select { width: 100%; padding: 7px; border: 1px solid rgba(115, 211, 208, .35); background: #07131d; color: #dce8ed; font: inherit; }
+.planet-site__ore-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 8px; }
+.planet-site__ore-legend span { white-space: nowrap; }
+.planet-site__ore-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--rock-color); }
+.planet-site__rock-list ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.planet-site__rock-list button { width: 100%; text-align: left; }
+.planet-site__rock-list button[aria-pressed="true"] { border-color: #e6c382; background: rgba(230, 195, 130, .12); }
+.planet-site__cycle { display: grid; gap: 6px; margin-top: 16px; }
+.planet-site__contacts { display: grid; gap: 4px; margin-top: 16px; }
+.planet-site__pi { margin-top: 20px; padding-top: 12px; border-top: 1px solid rgba(115, 211, 208, .2); }
+.planet-site__console .planet-site__error { color: #f0a39c; }
+
+@media (max-width: 800px) {
+  .planet-site { inset: 135px 12px 110px; grid-template-columns: minmax(0, 1fr) minmax(170px, 40%); gap: 6px; }
+  .planet-site__console { padding: 8px; }
+  .planet-site__console-head { grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
+  .rock-map__header { padding: 10px 12px; }
+  .rock-map__body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(110px, 30%); }
+  .rock-map__console { border-width: 1px 0 0; }
+  .rock-map__rock { min-width: 55px; font-size: 10px; }
+  .rock-map__rock-circle { width: 26px; height: 26px; }
+}
+@media (max-width: 560px) {
+  .planet-site { grid-template-columns: 1fr; grid-template-rows: minmax(150px, 1fr) minmax(100px, 35%); }
+}

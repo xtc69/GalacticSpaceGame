@@ -1,0 +1,16 @@
+.pin-button {
+  display: grid;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(115, 211, 208, .32);
+  background: rgba(115, 211, 208, .06);
+  color: #a8e3df;
+  cursor: pointer;
+}
+.pin-button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; transform: rotate(35deg); }
+.pin-button:hover { border-color: #73d3d0; }
+.pin-button[aria-pressed="true"] { border-color: #f2c477; background: rgba(242, 196, 119, .18); color: #f2c477; }
+.pin-button[aria-pressed="true"] svg { fill: currentColor; transform: none; }

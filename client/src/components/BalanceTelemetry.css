@@ -26,7 +26,7 @@
 .balance-telemetry__header p { margin: 0; color: #8fa9ad; font-size: 10px; }
 .balance-telemetry__header > small { color: #8fa9ad; font: 9px ui-monospace, monospace; white-space: nowrap; }
 .balance-telemetry__sections { display: grid; gap: 10px; }
-.balance-telemetry__section { min-width: 0; padding: 11px; border: 1px solid rgba(115, 211, 208, .17); background: rgba(8, 22, 33, .82); }
+.balance-telemetry__section { min-width: 0; padding: 11px; border: 1px solid rgba(115, 211, 208, .17); background: rgba(8, 22, 33, .7); backdrop-filter: blur(8px); }
 .balance-telemetry__section-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .balance-telemetry__section-title h3 { margin: 0; color: #dce8ef; font-size: 12px; }
 .balance-telemetry__section-title > span { color: #8fa9ad; font-size: 8px; text-align: right; }

@@ -1,0 +1,66 @@
+.arrival-clock {
+  position: absolute;
+  left: 12px;
+  bottom: 8px;
+  z-index: 20;
+  color: #d7eff0;
+  font: 12px ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.arrival-clock button, .arrival-details button, .arrival-details select {
+  border: 1px solid rgba(115, 211, 208, .45);
+  background: #0b2732;
+  color: #d7eff0;
+  cursor: pointer;
+  padding: 6px 8px;
+  font: inherit;
+}
+
+.arrival-clock button:hover, .arrival-details button:hover { border-color: #73d3d0; }
+.arrival-clock__toggle { min-height: 34px; }
+.arrival-clock__panel, .arrival-details {
+  border: 1px solid rgba(115, 211, 208, .5);
+  background: rgba(5, 19, 28, .97);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+}
+.arrival-clock__panel {
+  width: min(320px, calc(100vw - 90px));
+  max-height: min(420px, 60vh);
+  overflow: auto;
+  padding: 10px;
+  margin-bottom: 5px;
+}
+.arrival-clock__panel header, .arrival-details header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.arrival-clock__panel p, .arrival-details small { color: #a4c0c3; line-height: 1.4; }
+.arrival-clock__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid rgba(115, 211, 208, .18);
+}
+.arrival-clock__row small { color: #a4c0c3; }
+.arrival-clock__row--ringing strong { color: #ffd37d; }
+.arrival-clock__live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.arrival-details {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 21;
+  transform: translate(-50%, -50%);
+  width: min(360px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 16px;
+  color: #d7eff0;
+  font: 13px ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.arrival-details label { display: flex; align-items: center; gap: 10px; margin: 14px 0; }
+.arrival-details small { display: block; margin-top: 12px; }

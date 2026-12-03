@@ -1,7 +1,11 @@
 import { pool } from "../db.js";
+import { awardExperience } from "./experience.js";
+import { mineSelectedRocks, respawnDueRocks } from "./miningRocks.js";
+import { consumeTravelFuel } from "./travelFuel.js";
+import { finishAllDueResearch } from "./researchProgress.js";
 import {
-  GAME_TIME_MULTIPLIER,
   TICK_INTERVAL_MS,
+  getGameTimeMultiplier,
   getSimulationStatus,
 } from "./simulationConfig.js";
 
@@ -14,6 +18,7 @@ async function runTick(io) {
   const connection = await pool.getConnection();
   let changedPlayers = [];
   let changedMiningPlayers = [];
+  let changedExperiencePlayers = [];
   let market = null;
 
   try {
@@ -40,7 +45,7 @@ async function runTick(io) {
 
     const elapsedGameMicroseconds = Math.max(
       1,
-      Math.floor(Number(clock.elapsed_real_us) * GAME_TIME_MULTIPLIER),
+      Math.floor(Number(clock.elapsed_real_us) * getGameTimeMultiplier()),
     );
     const [gameTimeRows] = await connection.execute(
       `SELECT TIMESTAMPADD(MICROSECOND, ?, ?) AS next_game_time,
@@ -78,8 +83,9 @@ async function runTick(io) {
       changedPlayers.push(...buildRows.map(({ player_id }) => player_id));
     }
 
+    await consumeTravelFuel(connection, nextGameTime);
     const [movementRows] = await connection.execute(`
-      SELECT m.id, m.player_id, m.ship_id, s.mining_tool
+      SELECT m.id, m.player_id, m.ship_id, m.distance, s.mining_tool
       FROM fleet_movements m
       LEFT JOIN ships s ON s.id = m.ship_id
       WHERE m.status IN ('queued', 'moving')
@@ -94,6 +100,7 @@ async function runTick(io) {
         SET s.location_x = m.destination_x,
             s.location_y = m.destination_y,
             s.location_name = m.destination_name,
+            s.location_planet_id = m.destination_planet_id,
             s.destination_x = NULL,
             s.destination_y = NULL,
             s.destination_name = NULL,
@@ -112,6 +119,13 @@ async function runTick(io) {
       changedPlayers.push(...movementRows.map(({ player_id }) => player_id));
       changedMiningPlayers.push(...movementRows.map(({ player_id }) => player_id));
       for (const movement of movementRows) {
+        await awardExperience(
+          connection,
+          movement.player_id,
+          "travel",
+          Number(movement.distance ?? 0),
+        );
+        changedExperiencePlayers.push(movement.player_id);
         if (movement.mining_tool !== "laser_cutter") continue;
         await connection.execute(
           `UPDATE planet_mining pm
@@ -120,78 +134,23 @@ async function runTick(io) {
            SET pm.last_cycle_at = ?
            WHERE pm.player_id = ?
              AND s.mining_tool = 'laser_cutter'
-             AND s.location_name = p.name
-             AND ABS(s.location_x - p.orbit_x) < 0.01
-             AND ABS(s.location_y - p.orbit_y) < 0.01`,
+             AND s.location_planet_id = p.id`,
           [movement.ship_id, nextGameTime, movement.player_id],
         );
       }
     }
 
-    const [miningRows] = await connection.execute(
-      `SELECT pm.planet_id, pm.player_id, pm.workers_assigned,
-              FLOOR(TIMESTAMPDIFF(MICROSECOND, pm.last_cycle_at, ?) / 10000000) AS completed_cycles,
-              EXISTS (
-                SELECT 1
-                FROM ships s
-                JOIN planets p ON p.id = pm.planet_id
-                WHERE s.player_id = pm.player_id
-                  AND s.location_name = p.name
-                  AND ABS(s.location_x - p.orbit_x) < 0.01
-                  AND ABS(s.location_y - p.orbit_y) < 0.01
-                  AND s.status IN ('docked', 'idle')
-                  AND s.mining_tool = 'laser_cutter'
-              ) AS cutter_present
-       FROM planet_mining pm
-       WHERE pm.workers_assigned > 0 AND pm.last_cycle_at < ?
-       FOR UPDATE`,
-      [nextGameTime, nextGameTime],
-    );
-    for (const mining of miningRows) {
-      const completedCycles = Math.max(0, Math.floor(Number(mining.completed_cycles)));
-      if (!Number(mining.cutter_present)) {
-        await connection.execute(
-          `UPDATE planet_mining
-           SET last_cycle_at = ?
-           WHERE planet_id = ? AND player_id = ?`,
-          [nextGameTime, mining.planet_id, mining.player_id],
-        );
-        continue;
-      }
-      if (completedCycles === 0) continue;
-      const [planetRows] = await connection.execute(
-        "SELECT ore_reserve FROM planets WHERE id = ? FOR UPDATE",
-        [mining.planet_id],
-      );
-      const oreReserve = Number(planetRows[0]?.ore_reserve ?? 0);
-      const requestedOre = completedCycles * Number(mining.workers_assigned);
-      const producedOre = Math.min(requestedOre, oreReserve);
-      if (producedOre > 0) {
-        await connection.execute(
-          `UPDATE planets
-           SET ore_reserve = ore_reserve - ?
-           WHERE id = ? AND ore_reserve >= ?`,
-          [producedOre, mining.planet_id, producedOre],
-        );
-      }
-      await connection.execute(
-        `UPDATE planet_mining
-         SET last_cycle_at = TIMESTAMPADD(SECOND, ?, last_cycle_at),
-             ore_mined = ore_mined + ?,
-             workers_assigned = IF(? = 0, 0, workers_assigned)
-         WHERE planet_id = ? AND player_id = ?`,
-        [
-          completedCycles * 10,
-          producedOre,
-          oreReserve - producedOre,
-          mining.planet_id,
-          mining.player_id,
-        ],
-      );
-      if (producedOre > 0) changedMiningPlayers.push(mining.player_id);
-    }
+    await respawnDueRocks(connection, nextGameTime);
+    const miningChanges = await mineSelectedRocks(connection, nextGameTime);
+    changedMiningPlayers.push(...miningChanges.changedMiningPlayers);
+    changedExperiencePlayers.push(...miningChanges.changedExperiencePlayers);
 
     if (marketDue) {
+      await connection.execute(`
+        UPDATE planet_buildings
+        SET fuel_stock = LEAST(5000, fuel_stock + level * 25)
+        WHERE building_type = 'fuel_factory' AND fuel_stock < 5000
+      `);
       const [marketRows] = await connection.execute(`
         SELECT resource, price, supply
         FROM market_prices
@@ -236,6 +195,10 @@ async function runTick(io) {
   for (const playerId of new Set(changedMiningPlayers)) {
     io.to(playerId).emit("fleet:update", { resources: ["mining"] });
   }
+  for (const playerId of new Set(changedExperiencePlayers)) {
+    io.to(playerId).emit("player:update");
+  }
+  await finishAllDueResearch(io);
   if (market) io.emit("economy:update", market);
   return true;
 }

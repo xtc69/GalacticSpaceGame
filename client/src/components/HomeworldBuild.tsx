@@ -1,278 +1,149 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, type HomePlanet, type HomeworldMiningStatus, type NearbyPlayer } from "../api/client";
-import { useAuth } from "../context/AuthContext";
-import { getSocket } from "../api/socket";
+import type { HomePlanet, HomeworldMiningStatus, MarketEntry, Player, Ship } from "../api/client";
 import "./HomeworldBuild.css";
-
-type BuildCategory = "mining" | "scouting" | "scanning";
 
 interface HomeworldBuildProps {
   homePlanet: HomePlanet | null;
-  onOpenGalaxy: () => void;
-  onScanThreats: () => Promise<NearbyPlayer[]>;
+  player: Player | null;
+  ships: Ship[];
+  fleetError: string | null;
+  market: MarketEntry[];
+  mining: HomeworldMiningStatus | null;
+  miningError: string | null;
+  onOpenMining: () => void;
 }
 
-function getErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "An unexpected error occurred.";
-}
-
-export function HomeworldBuild({ homePlanet, onOpenGalaxy, onScanThreats }: HomeworldBuildProps) {
-  const { token } = useAuth();
-  const [category, setCategory] = useState<BuildCategory>("mining");
-  const [mining, setMining] = useState<HomeworldMiningStatus | null>(null);
-  const [workerCount, setWorkerCount] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [contacts, setContacts] = useState<NearbyPlayer[] | null>(null);
-  const [scanning, setScanning] = useState(false);
-
-  const loadMining = useCallback(async () => {
-    if (!token) {
-      setLoading(false);
-      setError("Sign in again to access homeworld operations.");
-      return;
-    }
-    try {
-      const status = await api.mining(token);
-      setMining(status);
-      setWorkerCount(status.workersAssigned);
-      setError(null);
-    } catch (loadError) {
-      console.error("Failed to load homeworld mining status:", loadError);
-      setError(getErrorMessage(loadError));
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
-
-  useEffect(() => {
-    void loadMining();
-  }, [loadMining]);
-
-  useEffect(() => {
-    const socket = getSocket();
-    if (!socket) return;
-    const onFleetUpdate = (update: { resources?: string[] }) => {
-      if (update.resources?.includes("mining")) void loadMining();
-    };
-    socket.on("fleet:update", onFleetUpdate);
-    return () => {
-      socket.off("fleet:update", onFleetUpdate);
-    };
-  }, [loadMining]);
-
-  async function saveMiningAssignment() {
-    if (!token || !mining) return;
-    if (!Number.isSafeInteger(workerCount) || workerCount < 0 || workerCount > mining.workersAvailable) {
-      setError(`Choose between 0 and ${mining.workersAvailable} workers.`);
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    setNotice(null);
-    try {
-      await api.assignMiningWorkers(token, workerCount);
-      await loadMining();
-      setNotice(workerCount > 0
-        ? `${workerCount} workers assigned to mine ${mining.resource} on ${mining.planetName}.`
-        : "Homeworld mining paused. Your workers are available for reassignment.");
-    } catch (saveError) {
-      console.error("Failed to assign homeworld mining workers:", saveError);
-      setError(getErrorMessage(saveError));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function scanNearby() {
-    setScanning(true);
-    setError(null);
-    setNotice(null);
-    try {
-      setContacts(await onScanThreats());
-    } catch (scanError) {
-      console.error("Failed to scan nearby contacts:", scanError);
-      setError(getErrorMessage(scanError));
-    } finally {
-      setScanning(false);
-    }
-  }
-
-  const categories: Array<{ id: BuildCategory; label: string }> = [
-    { id: "mining", label: "Mining" },
-    { id: "scouting", label: "Scouting" },
-    { id: "scanning", label: "Scanning" },
-  ];
+export const HomeworldBuild = ({
+  homePlanet,
+  player,
+  ships,
+  fleetError,
+  market,
+  mining,
+  miningError,
+  onOpenMining,
+}: HomeworldBuildProps) => {
+  const commandCenterLevel = Math.max(1, player?.level ?? 1);
+  const experiencePoints = player?.experiencePoints ?? 0;
+  const currentLevelXp = 100 * (commandCenterLevel - 1) ** 2;
+  const nextLevelXp = 100 * commandCenterLevel ** 2;
+  const experiencePercent = Math.min(100, Math.max(0,
+    (experiencePoints - currentLevelXp) / (nextLevelXp - currentLevelXp) * 100,
+  ));
+  const hourlyOre = mining && mining.cutterAvailable && mining.cycleSeconds > 0
+    ? mining.orePerCycle * 3600 / mining.cycleSeconds
+    : 0;
 
   return (
-    <section className="homeworld-build" aria-label="Homeworld build and operations">
-      <header className="homeworld-build__header">
+    <div className="operations-container">
+      <header className="operations-header">
         <div>
-          <span className="homeworld-build__eyebrow">Command system / homeworld</span>
-          <h2>{homePlanet?.name ?? mining?.planetName ?? "Home planet"}</h2>
-          <p>
-            {homePlanet
-              ? `${homePlanet.galaxyName} · Planet ${String(homePlanet.planetNumber).padStart(2, "0")} · ${homePlanet.resource} deposit`
-              : "Your starting world and first resource operation."}
-          </p>
+          <span className="operations-header__eyebrow">COMMAND SYSTEM / ACCOUNT OVERVIEW</span>
+          <h2>{player?.username ?? "Commander"} · Operations</h2>
+          <p>Account, fleet, mining, and market status</p>
         </div>
-        <span className="homeworld-build__status"><i /> HOMEWORLD</span>
+        <div className="operations-header__actions">
+          <button type="button" onClick={onOpenMining}>Open planet operations</button>
+        </div>
       </header>
 
-      <div className="homeworld-build__workspace">
-        <nav className="homeworld-build__categories" aria-label="Build categories">
-          <span>BUILD CATEGORIES</span>
-          {categories.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              className={category === id ? "homeworld-build__category homeworld-build__category--active" : "homeworld-build__category"}
-              aria-pressed={category === id}
-              onClick={() => {
-                setCategory(id);
-                setError(null);
-                setNotice(null);
-              }}
-            >
-              <span>{label}</span>
-              <small>{id === "mining" ? "01" : id === "scouting" ? "02" : "03"}</small>
-            </button>
-          ))}
-          <div className="homeworld-build__category-note">
-            Select an operation to manage your homeworld.
+      <div className="operations-grid">
+        <section className="operations-sheet" aria-labelledby="account-sheet-title">
+          <div className="operations-sheet__heading">
+            <h3 id="account-sheet-title">01 / Commander</h3>
+            <span>{player?.rank ?? "Rank unavailable"}</span>
           </div>
-        </nav>
-
-        <div className="homeworld-build__content">
-          <div className="homeworld-build__section-heading">
-            <div>
-              <span>HOMEWORLD OPERATIONS</span>
-              <h3>{categories.find(({ id }) => id === category)?.label}</h3>
+          <table className="operations-sheet__summary">
+            <tbody>
+              <tr><th scope="row">Homeworld</th><td>{homePlanet?.name ?? "Assigning"}</td><th scope="row">System</th><td>{homePlanet?.galaxyName ?? "--"}</td></tr>
+              <tr><th scope="row">Mineral</th><td>{homePlanet?.resource ?? "--"}</td><th scope="row">Security</th><td>{homePlanet ? `${homePlanet.tier} · ${homePlanet.activity}` : "--"}</td></tr>
+              <tr><th scope="row">Credits</th><td>{player?.credits.toLocaleString() ?? "--"}</td><th scope="row">Guild</th><td>{player?.guild ?? "--"}</td></tr>
+              <tr><th scope="row">Attack</th><td>{player?.stats.attack.toLocaleString() ?? "--"}</td><th scope="row">Defense</th><td>{player?.stats.defense.toLocaleString() ?? "--"}</td></tr>
+              <tr><th scope="row">Shield</th><td>{player?.stats.shield.toLocaleString() ?? "--"}</td><th scope="row">Cargo</th><td>{player?.stats.cargo.toLocaleString() ?? "--"}</td></tr>
+              <tr><th scope="row">Command center</th><td>Level {player ? commandCenterLevel : "--"}</td><th scope="row">Experience</th><td>{player ? `${experiencePoints.toLocaleString()} XP` : "--"}</td></tr>
+            </tbody>
+          </table>
+          {player && (
+            <div className="operations-sheet__progress">
+              <span>{Math.max(0, nextLevelXp - experiencePoints).toLocaleString()} XP to level {commandCenterLevel + 1}</span>
+              <div role="progressbar" aria-label="Command Center progress to next level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(experiencePercent)}>
+                <span style={{ width: `${experiencePercent}%` }} />
+              </div>
             </div>
-            {category === "mining" && mining && (
-              <span className="homeworld-build__cycle">1 {mining.resource} / worker / {mining.cycleSeconds}s</span>
-            )}
+          )}
+        </section>
+
+        <section className="operations-sheet" aria-labelledby="mining-sheet-title">
+          <div className="operations-sheet__heading">
+            <h3 id="mining-sheet-title">02 / Mining</h3>
+            <span>Homeworld</span>
           </div>
+          {miningError && <p className="operations-sheet__error" role="alert">Mining data unavailable: {miningError}</p>}
+          {mining ? (
+            <table className="operations-sheet__summary">
+              <tbody>
+                <tr><th scope="row">Planet</th><td>{mining.planetName}</td><th scope="row">Resource</th><td>{mining.resource}</td></tr>
+                <tr><th scope="row">Ore mined</th><td>{mining.oreMined.toLocaleString()}</td><th scope="row">Mining ship</th><td>{mining.cutterAvailable ? "Docked" : "Not docked"}</td></tr>
+                <tr><th scope="row">Per cycle</th><td>{mining.cutterAvailable ? mining.orePerCycle.toLocaleString() : "0"} / {mining.cycleSeconds} game sec</td><th scope="row">Est. output</th><td>{hourlyOre.toLocaleString()} / game hour</td></tr>
+                <tr><th scope="row">Workers</th><td>{mining.workersAssigned} / {mining.workersAvailable}</td><th scope="row">Production</th><td>{mining.cutterAvailable && mining.orePerCycle > 0 ? "Active" : "Paused"}</td></tr>
+              </tbody>
+            </table>
+          ) : !miningError && <p className="operations-sheet__empty">Loading mining status…</p>}
+          <p className="operations-sheet__note">Hourly output is an estimate based on the current cycle rate.</p>
+        </section>
 
-          {category === "mining" && (
-            <>
-              {loading ? (
-                <div className="homeworld-build__message">Loading homeworld mine status…</div>
-              ) : mining ? (
-                <div className="homeworld-build__grid">
-                  <article className="homeworld-build__card homeworld-build__card--primary">
-                    <div className="homeworld-build__card-top">
-                      <span className="homeworld-build__card-icon">ORE</span>
-                      <span className={mining.workersAssigned > 0 ? "homeworld-build__badge homeworld-build__badge--active" : "homeworld-build__badge"}>
-                        {mining.workersAssigned > 0 ? "MINING ACTIVE" : "READY TO START"}
-                      </span>
-                    </div>
-                    <h4>{mining.resource} Ore Mine</h4>
-                    <p>Assign homeworld workers to extract ore. Your starting Frigate must be docked here with its laser cutter.</p>
-                    <div className="homeworld-build__stats">
-                      <span><small>WORKERS</small><strong>{mining.workersAssigned} / {mining.workersAvailable}</strong></span>
-                      <span><small>MINED</small><strong>{mining.oreMined.toLocaleString()}</strong></span>
-                      <span><small>OUTPUT</small><strong>{mining.orePerCycle} / {mining.cycleSeconds}s</strong></span>
-                    </div>
-                    <label className="homeworld-build__worker-control" htmlFor="homeworld-build-workers">
-                      <span>Mining workforce</span>
-                      <strong>{workerCount} workers</strong>
-                      <input
-                        id="homeworld-build-workers"
-                        type="range"
-                        min="0"
-                        max={mining.workersAvailable}
-                        step="1"
-                        value={Math.min(workerCount, mining.workersAvailable)}
-                        onChange={(event) => setWorkerCount(Number(event.target.value))}
-                      />
-                      <small>0–{mining.workersAvailable} available · {workerCount} ore each game tick</small>
-                    </label>
-                    <button
-                      className="homeworld-build__action"
-                      type="button"
-                      disabled={saving || (!mining.cutterAvailable && workerCount > mining.workersAssigned)}
-                      onClick={() => void saveMiningAssignment()}
-                    >
-                      {saving ? "UPDATING MINE…" : workerCount > 0 ? "START / UPDATE MINING" : "PAUSE MINING"}
-                    </button>
-                    {!mining.cutterAvailable && workerCount > mining.workersAssigned && (
-                      <p className="homeworld-build__warning">Dock your laser-cutter Frigate here before assigning new workers.</p>
-                    )}
-                  </article>
-                  <article className="homeworld-build__card homeworld-build__card--unavailable">
-                    <div className="homeworld-build__card-top"><span className="homeworld-build__card-icon">SAND</span><span className="homeworld-build__badge">NOT AVAILABLE</span></div>
-                    <h4>Sand Mine</h4>
-                    <p>Sand deposits and a construction recipe are not configured for homeworld operations yet.</p>
-                    <button type="button" disabled>COMING LATER</button>
-                  </article>
-                  <article className="homeworld-build__card homeworld-build__card--unavailable">
-                    <div className="homeworld-build__card-top"><span className="homeworld-build__card-icon">LIQ</span><span className="homeworld-build__badge">NOT AVAILABLE</span></div>
-                    <h4>Liquid Extractor</h4>
-                    <p>Liquid resources and extractor construction are not configured for homeworld operations yet.</p>
-                    <button type="button" disabled>COMING LATER</button>
-                  </article>
-                </div>
-              ) : (
-                <div className="homeworld-build__message">Mining status is unavailable.</div>
-              )}
-            </>
-          )}
-
-          {category === "scouting" && (
-            <div className="homeworld-build__grid">
-              <article className="homeworld-build__card homeworld-build__card--primary">
-                <div className="homeworld-build__card-top"><span className="homeworld-build__card-icon">SCOUT</span><span className="homeworld-build__badge homeworld-build__badge--active">AVAILABLE</span></div>
-                <h4>Scout nearby systems</h4>
-                <p>Open the galaxy map to explore star systems, inspect planets, and choose a destination for your fleet.</p>
-                <button className="homeworld-build__action" type="button" onClick={onOpenGalaxy}>OPEN GALAXY MAP</button>
-              </article>
-              <article className="homeworld-build__card homeworld-build__card--unavailable">
-                <div className="homeworld-build__card-top"><span className="homeworld-build__card-icon">PROBE</span><span className="homeworld-build__badge">NOT AVAILABLE</span></div>
-                <h4>Build scout probe</h4>
-                <p>Probe construction and automated scouting missions are not available yet.</p>
-                <button type="button" disabled>COMING LATER</button>
-              </article>
+        <section className="operations-sheet operations-sheet--wide" aria-labelledby="fleet-sheet-title">
+          <div className="operations-sheet__heading">
+            <h3 id="fleet-sheet-title">03 / Fleet manifest</h3>
+            <span>{ships.length} {ships.length === 1 ? "vessel" : "vessels"}</span>
+          </div>
+          {fleetError && <p className="operations-sheet__error" role="alert">{fleetError} Displayed data may be out of date.</p>}
+          {ships.length > 0 ? (
+            <div className="operations-sheet__table-wrap">
+              <table className="operations-sheet__data">
+                <thead><tr><th scope="col">Vessel</th><th scope="col">Status</th><th scope="col">Location</th><th scope="col">Hull</th><th scope="col">Shield</th><th scope="col">Attack</th><th scope="col">Defense</th><th scope="col">Cargo</th><th scope="col">Mining tool</th></tr></thead>
+                <tbody>
+                  {ships.map((ship) => (
+                    <tr key={ship.id}>
+                      <th scope="row">{ship.name}</th>
+                      <td>{ship.status}</td>
+                      <td>{ship.location}</td>
+                      <td>{ship.hp.toLocaleString()} / {ship.hpMax.toLocaleString()}</td>
+                      <td>{ship.shield.toLocaleString()}</td>
+                      <td>{ship.attack?.toLocaleString() ?? "--"}</td>
+                      <td>{ship.defense?.toLocaleString() ?? "--"}</td>
+                      <td>{ship.cargoCapacity?.toLocaleString() ?? "--"}</td>
+                      <td>{ship.miningTool === "laser_cutter" ? "Laser cutter" : ship.miningTool ?? "None"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          )}
+          ) : <p className="operations-sheet__empty">No ships in your fleet.</p>}
+        </section>
 
-          {category === "scanning" && (
-            <div className="homeworld-build__grid">
-              <article className="homeworld-build__card homeworld-build__card--primary">
-                <div className="homeworld-build__card-top"><span className="homeworld-build__card-icon">SCAN</span><span className="homeworld-build__badge homeworld-build__badge--active">AVAILABLE</span></div>
-                <h4>Scan for nearby ships</h4>
-                <p>Check current server fleet contacts for nearby player ships.</p>
-                <button className="homeworld-build__action" type="button" disabled={scanning} onClick={() => void scanNearby()}>
-                  {scanning ? "SCANNING…" : "START SCAN"}
-                </button>
-                {contacts && (
-                  <div className="homeworld-build__scan-results" aria-live="polite">
-                    {contacts.length === 0
-                      ? "No nearby player ships reported."
-                      : contacts.map((contact) => (
-                        <span key={contact.id}>{contact.username} · {contact.ship_count} ships · {contact.distance} range</span>
-                      ))}
-                  </div>
-                )}
-              </article>
-              <article className="homeworld-build__card homeworld-build__card--unavailable">
-                <div className="homeworld-build__card-top"><span className="homeworld-build__card-icon">RESOURCE</span><span className="homeworld-build__badge">NOT AVAILABLE</span></div>
-                <h4>Scan for deposits</h4>
-                <p>Planet-wide deposit scans are not configured yet. The current homeworld ore reserve is not tracked.</p>
-                <button type="button" disabled>COMING LATER</button>
-              </article>
+        <section className="operations-sheet operations-sheet--wide" aria-labelledby="market-sheet-title">
+          <div className="operations-sheet__heading">
+            <h3 id="market-sheet-title">04 / Market quotes</h3>
+            <span>Latest server tick</span>
+          </div>
+          {market.length > 0 ? (
+            <div className="operations-sheet__table-wrap">
+              <table className="operations-sheet__data">
+                <thead><tr><th scope="col">Resource</th><th scope="col">Supply</th><th scope="col">Price</th><th scope="col">Tick change</th></tr></thead>
+                <tbody>
+                  {market.map((entry) => (
+                    <tr key={entry.resource}>
+                      <th scope="row">{entry.resource}</th><td>{entry.supply}</td>
+                      <td>{entry.price.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
+                      <td className={entry.change > 0 ? "operations-sheet__positive" : entry.change < 0 ? "operations-sheet__negative" : ""}>{entry.change > 0 ? "+" : ""}{entry.change.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          )}
-
-          {(error || notice) && (
-            <p className={error ? "homeworld-build__feedback homeworld-build__feedback--error" : "homeworld-build__feedback"} role={error ? "alert" : "status"}>
-              {error ?? notice}
-            </p>
-          )}
-        </div>
+          ) : <p className="operations-sheet__empty">Market quotes are not available yet.</p>}
+        </section>
       </div>
-    </section>
+    </div>
   );
-}
+};
