@@ -1,0 +1,21 @@
+.travel-plan {
+  position: absolute;
+  left: 50%;
+  bottom: 118px;
+  z-index: 6;
+  display: grid;
+  gap: 4px;
+  min-width: 260px;
+  padding: 10px 14px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(115, 211, 208, .45);
+  background: rgba(7, 19, 29, .92);
+  color: #dce8ed;
+  font-size: 12px;
+  pointer-events: none;
+}
+.travel-plan small { color: #8fb2bb; }
+.travel-plan dl { display: grid; gap: 2px; margin: 4px 0 0; }
+.travel-plan dl div { display: flex; justify-content: space-between; gap: 16px; }
+.travel-plan dt { color: #8fb2bb; }
+.travel-plan dd { margin: 0; font-variant-numeric: tabular-nums; }

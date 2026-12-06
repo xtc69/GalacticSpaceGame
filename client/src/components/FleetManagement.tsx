@@ -8,7 +8,6 @@ import {
   type FleetShip,
   type FleetUpdate,
   type HomeworldMiningStatus,
-  type NearbyPlayer,
   type ExplorationStatus,
 } from "../api/client";
 import { subscribeSocket } from "../api/socket";
@@ -62,10 +61,8 @@ export function FleetManagement({
   const [selectedClass, setSelectedClass] = useState<number | null>(null);
   const [moveDestX, setMoveDestX] = useState("");
   const [moveDestY, setMoveDestY] = useState("");
-  const [nearbyPlayers, setNearbyPlayers] = useState<NearbyPlayer[]>([]);
   const [engagements, setEngagements] = useState<FleetEngagement[]>([]);
   const [scanActive, setScanActive] = useState(false);
-  const [engagingPlayerId, setEngagingPlayerId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     message: string;
     isError: boolean;
@@ -261,89 +258,28 @@ export function FleetManagement({
 
     setScanActive(true);
     setFeedback(null);
-    const [systemsResult, contactsResult] = await Promise.allSettled([
-      api.scanSystems(token),
-      fleetApi.nearby(token),
-    ]);
-    const messages: string[] = [];
-    let hasError = false;
-
-    if (systemsResult.status === "fulfilled") {
-      const result = systemsResult.value;
+    try {
+      const result = await api.scanSystems(token);
       onExplorationUpdated(result);
       if (result.surveyedHomeSystem) {
-        messages.push(`Home system surveyed: ${result.newlyDiscoveredWorlds} new worlds found.`);
-      } else if (result.discoveredGalaxy) {
-        messages.push(`New system discovered: ${result.discoveredGalaxy.name} · ${result.newlyDiscoveredWorlds} worlds.`);
-      }
-    } else {
-      console.error("Error scanning nearby systems:", systemsResult.reason);
-      messages.push(getErrorMessage(systemsResult.reason));
-      hasError = true;
-    }
-
-    if (contactsResult.status === "fulfilled") {
-      setNearbyPlayers(contactsResult.value.nearbyPlayers);
-      messages.push(`${contactsResult.value.nearbyPlayers.length} ship contacts detected.`);
-    } else {
-      console.error("Error scanning nearby ships:", contactsResult.reason);
-      setNearbyPlayers([]);
-      messages.push(getErrorMessage(contactsResult.reason));
-      hasError = true;
-    }
-
-    setFeedback({ message: messages.join(" "), isError: hasError });
-    setScanActive(false);
-  };
-
-  const handleEngage = async (target: NearbyPlayer) => {
-    if (!token || engagingPlayerId) return;
-    const ship = selectedShip ?? ships[0];
-    if (!ship) {
-      setFeedback({ message: "Build a ship before engaging a target.", isError: true });
-      return;
-    }
-
-    setEngagingPlayerId(target.id);
-    setFeedback(null);
-    try {
-      let attackingFleet = fleets.find((fleet) => fleet.ship_count > 0);
-      if (!attackingFleet) {
-        const fleetName = `${player?.username.slice(0, 48) ?? "Command"} Strike Fleet`;
-        const created = await fleetApi.create(token, fleetName);
-        await fleetApi.addShip(token, created.fleet.id, ship.id);
-        attackingFleet = {
-          id: created.fleet.id,
-          fleet_name: created.fleet.name,
-          formation: created.fleet.formation,
-          ship_count: 1,
-        };
-      }
-
-      const result = await fleetApi.engage(token, target.id, attackingFleet.id);
-      setFeedback({ message: result.message, isError: false });
-      void refreshFleetData(["fleets", "engagements"]).catch((refreshError: unknown) => {
-        console.error("Engagement started but fleet status could not be refreshed:", refreshError);
         setFeedback({
-          message: `${result.message} Fleet status could not be refreshed: ${getErrorMessage(refreshError)}`,
-          isError: true,
+          message: `Home system surveyed: ${result.newlyDiscoveredWorlds} new worlds found.`,
+          isError: false,
         });
-      });
+      } else if (result.discoveredGalaxy) {
+        setFeedback({
+          message: `New system discovered: ${result.discoveredGalaxy.name} · ${result.newlyDiscoveredWorlds} worlds.`,
+          isError: false,
+        });
+      } else {
+        setFeedback({ message: "Scan complete. No new systems detected.", isError: false });
+      }
     } catch (error) {
-      console.error("Error engaging nearby player:", error);
+      console.error("Error scanning nearby systems:", error);
       setFeedback({ message: getErrorMessage(error), isError: true });
     } finally {
-      setEngagingPlayerId(null);
+      setScanActive(false);
     }
-  };
-
-  const getThreatLevel = (
-    distance: number,
-  ): { level: string; color: string } => {
-    if (distance < 20) return { level: "EXTREME", color: "#ff6b6b" };
-    if (distance < 50) return { level: "HIGH", color: "#ffa94d" };
-    if (distance < 100) return { level: "MEDIUM", color: "#51cf66" };
-    return { level: "LOW", color: "#20c997" };
   };
 
   const stats = useMemo(
@@ -501,51 +437,9 @@ export function FleetManagement({
               {scanActive ? "SCANNING..." : "INITIATE SCAN"}
             </button>
 
-            {nearbyPlayers.length > 0 ? (
-              <div className="fleet-management__targets-compact">
-                {nearbyPlayers.slice(0, 5).map((target) => {
-                  const threat = getThreatLevel(target.distance);
-                  return (
-                    <div
-                      key={target.id}
-                      className="fleet-management__target-mini"
-                      style={{ borderLeftColor: threat.color }}
-                    >
-                      <div className="fleet-management__target-mini-header">
-                        <span className="fleet-management__target-mini-name">
-                          {target.username}
-                        </span>
-                        <span
-                          className="fleet-management__threat-badge"
-                          style={{ color: threat.color }}
-                        >
-                          {threat.level}
-                        </span>
-                      </div>
-                      <div className="fleet-management__target-mini-info">
-                        <span>{target.distance.toFixed(1)}u</span>
-                        <span>{target.ship_count} ships</span>
-                      </div>
-                      <button
-                        className="fleet-management__engage-btn"
-                        type="button"
-                        onClick={() => void handleEngage(target)}
-                        disabled={engagingPlayerId !== null}
-                      >
-                        {engagingPlayerId === target.id ? "ENGAGING..." : "ENGAGE"}
-                      </button>
-                    </div>
-                  );
-                })}
-                {nearbyPlayers.length > 5 && (
-                  <div className="fleet-management__targets-more">
-                    +{nearbyPlayers.length - 5} more
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="fleet-management__empty">Player contacts are unavailable until alliances or groups are implemented.</div>
-            )}
+            <div className="fleet-management__empty">
+              Player identities and fleet details are private. Scans reveal only systems and planets.
+            </div>
           </div>
 
           {selectedShip && (

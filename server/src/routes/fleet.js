@@ -9,6 +9,7 @@ import {
   validateShipDesign,
 } from "../services/shipDesign.js";
 import { awardExperience } from "../services/experience.js";
+import { getBuildTimeMultiplier, getShipSlots } from "../services/shipSlots.js";
 import { consumeTravelFuel, getTravelFuelCost } from "../services/travelFuel.js";
 
 const router = express.Router();
@@ -81,6 +82,21 @@ function requireTravelFuel(ship, fuelCost) {
   if (fuel < fuelCost) throw createDomainError(409, `Not enough fuel: this trip requires ${fuelCost}`);
 }
 
+async function stopMiningOnTravel(connection, playerId, shipId) {
+  await connection.execute(
+    "DELETE FROM player_mining_targets WHERE player_id = ? AND ship_id = ?",
+    [playerId, shipId],
+  );
+}
+
+router.get("/slots", async (req, res) => {
+  try {
+    return res.json(await getShipSlots(executeQuery, req.user.sub));
+  } catch (error) {
+    return reportError(res, error, "Failed to load ship slots:");
+  }
+});
+
 router.get("/ships", async (req, res) => {
   try {
     const ships = await executeQuery(
@@ -94,7 +110,8 @@ router.get("/ships", async (req, res) => {
        WHERE s.player_id = ? ORDER BY s.built_at DESC`,
       [req.user.sub],
     );
-    return res.json({ ships, count: ships.length });
+    const slots = await getShipSlots(executeQuery, req.user.sub);
+    return res.json({ ships, count: ships.length, slots });
   } catch (error) {
     return reportError(res, error, "Failed to load ships:");
   }
@@ -391,6 +408,13 @@ router.post("/build", mutationLimit, async (req, res) => {
         shipClass = classRows[0];
       }
       if (!shipClass) throw createDomainError(404, "Ship class not found");
+      await connection.execute("SELECT id FROM players WHERE id = ? FOR UPDATE", [req.user.sub]);
+      const run = async (sql, params) => (await connection.execute(sql, params))[0];
+      const slots = await getShipSlots(run, req.user.sub);
+      const [owned] = await connection.execute("SELECT COUNT(*) AS n FROM ships WHERE player_id = ?", [req.user.sub]);
+      if (Number(owned[0].n) >= slots.total) {
+        throw createDomainError(409, "No free ship slot. Research Shipyard Berths to unlock more.");
+      }
       const derived = design ? deriveShipDesign(shipClass, {
         sizeLevel: design.size_level,
         engineLevel: design.engine_level,
@@ -411,9 +435,10 @@ router.post("/build", mutationLimit, async (req, res) => {
         buildTimeMinutes: shipClass.build_time_minutes,
       };
 
+      const buildMultiplier = await getBuildTimeMultiplier(run, req.user.sub);
+      derived.buildTimeMinutes = Math.max(1, Math.round(derived.buildTimeMinutes * buildMultiplier));
+
       const [debit] = await connection.execute(
-        `UPDATE players SET credits = credits - ?
-         WHERE id = ? AND credits >= ?`,
         [derived.buildCost, req.user.sub, derived.buildCost],
       );
       if (debit.affectedRows !== 1) {
@@ -625,6 +650,7 @@ router.post("/move/planet", mutationLimit, async (req, res) => {
          WHERE id = ? AND player_id = ?`,
         [planet.orbit_x, planet.orbit_y, planet.name, ship.id, req.user.sub],
       );
+      await stopMiningOnTravel(connection, req.user.sub, ship.id);
       return { alreadyThere: false, name: planet.name, distance: Math.ceil(distance), minutes, fuelCost };
     });
     if (!result.alreadyThere) emitFleetUpdate(req, [req.user.sub], ["ships", "mining"]);
@@ -789,6 +815,7 @@ router.post("/move", mutationLimit, async (req, res) => {
            WHERE id = ? AND player_id = ?`,
           [destination.destX, destination.destY, destination.destName, ship.id, req.user.sub],
         );
+        await stopMiningOnTravel(connection, req.user.sub, ship.id);
       }
       return { shipCount: ships.length, maxTravelMinutes, shipDistance };
     });

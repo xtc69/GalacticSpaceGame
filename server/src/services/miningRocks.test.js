@@ -58,22 +58,24 @@ test("shared rocks conserve reserves, deplete once, and respawn in game time", {
     const tables = [
       `CREATE TEMPORARY TABLE planets (id INT PRIMARY KEY, resource VARCHAR(32), ore_reserve BIGINT UNSIGNED)`,
       `CREATE TEMPORARY TABLE players (id VARCHAR(36) PRIMARY KEY, experience_points BIGINT UNSIGNED, level INT)`,
-      `CREATE TEMPORARY TABLE ships (id VARCHAR(36) PRIMARY KEY, player_id VARCHAR(36), location_planet_id INT, status VARCHAR(16), mining_tool VARCHAR(32))`,
+      `CREATE TEMPORARY TABLE ships (id VARCHAR(36) PRIMARY KEY, player_id VARCHAR(36), location_planet_id INT, status VARCHAR(16), mining_tool VARCHAR(32), design_id VARCHAR(36) NULL)`,
+      `CREATE TEMPORARY TABLE ship_designs (id VARCHAR(36) PRIMARY KEY, weapon_level TINYINT)`,
       `CREATE TEMPORARY TABLE planet_mining (planet_id INT, player_id VARCHAR(36), last_cycle_at DATETIME(3), ore_mined BIGINT UNSIGNED, PRIMARY KEY (planet_id, player_id))`,
       `CREATE TEMPORARY TABLE planet_rocks (id INT AUTO_INCREMENT PRIMARY KEY, planet_id INT, slot_index TINYINT, resource VARCHAR(32), distance_ly DECIMAL(5,2), ore_remaining BIGINT UNSIGNED, respawn_at DATETIME(3), UNIQUE KEY (planet_id, slot_index))`,
-      `CREATE TEMPORARY TABLE player_mining_targets (player_id VARCHAR(36) PRIMARY KEY, ship_id VARCHAR(36), rock_id INT)`,
+      `CREATE TEMPORARY TABLE player_mining_targets (player_id VARCHAR(36) PRIMARY KEY, ship_id VARCHAR(36), rock_id INT, UNIQUE KEY (rock_id))`,
       `CREATE TEMPORARY TABLE player_resources (player_id VARCHAR(36), resource VARCHAR(100), amount BIGINT UNSIGNED, PRIMARY KEY (player_id, resource))`,
+      `CREATE TEMPORARY TABLE economy_events (player_id VARCHAR(36), resource_type VARCHAR(100), amount BIGINT UNSIGNED, event_type VARCHAR(32))`,
     ];
     for (const sql of tables) await connection.execute(sql);
     await connection.execute("INSERT INTO planets VALUES (1, 'Titanium', 50), (2, 'Helium-3', 100)");
     await connection.execute("INSERT INTO players VALUES ('a', 0, 1), ('b', 0, 1)");
-    await connection.execute("INSERT INTO ships VALUES ('s1', 'a', 1, 'idle', 'laser_cutter'), ('s2', 'b', 1, 'idle', 'laser_cutter')");
+    await connection.execute("INSERT INTO ships VALUES ('s1', 'a', 1, 'idle', 'laser_cutter', NULL), ('s2', 'b', 1, 'idle', 'laser_cutter', NULL)");
     await connection.execute("INSERT INTO planet_mining VALUES (1, 'a', '2026-01-01 00:00:00', 0), (1, 'b', '2026-01-01 00:00:00', 0)");
     assert.deepEqual(await mineSelectedRocks(connection, "2026-01-01 00:00:10"), {
       changedMiningPlayers: [], changedExperiencePlayers: [],
     });
     await connection.execute("INSERT INTO planet_rocks (id, planet_id, slot_index, resource, distance_ly, ore_remaining) VALUES (10, 1, 0, 'Titanium', 90, 2)");
-    await connection.execute("INSERT INTO player_mining_targets VALUES ('a', 's1', 10), ('b', 's2', 10)");
+    await connection.execute("INSERT INTO player_mining_targets VALUES ('a', 's1', 10)");
 
     await initializePlanetRocks(connection, { id: 2, resource: "Helium-3", ore_reserve: 100 });
     await initializePlanetRocks(connection, { id: 2, resource: "Helium-3", ore_reserve: 100 });
@@ -82,8 +84,12 @@ test("shared rocks conserve reserves, deplete once, and respawn in game time", {
     assert.ok(Number(initial[0].total) <= 100);
     assert.ok(Number(initial[0].max_distance) <= 90);
 
-    const result = await mineSelectedRocks(connection, "2026-01-01 00:00:20");
-    assert.deepEqual(new Set(result.changedMiningPlayers), new Set(["a", "b"]));
+    const first = await mineSelectedRocks(connection, "2026-01-01 00:00:45");
+    assert.deepEqual(new Set(first.changedMiningPlayers), new Set(["a"]));
+    const [firstReserve] = await connection.execute("SELECT ore_reserve FROM planets WHERE id = 1");
+    assert.equal(Number(firstReserve[0].ore_reserve), 49);
+    const second = await mineSelectedRocks(connection, "2026-01-01 00:01:30");
+    assert.deepEqual(new Set(second.changedMiningPlayers), new Set(["a"]));
     const [reserve] = await connection.execute("SELECT ore_reserve FROM planets WHERE id = 1");
     const [inventories] = await connection.execute("SELECT SUM(amount) AS total FROM player_resources");
     const [targets] = await connection.execute("SELECT COUNT(*) AS count FROM player_mining_targets");
@@ -91,11 +97,11 @@ test("shared rocks conserve reserves, deplete once, and respawn in game time", {
     assert.equal(Number(inventories[0].total), 2);
     assert.equal(Number(targets[0].count), 0);
 
-    await respawnDueRocks(connection, "2026-01-01 00:00:49");
+    await respawnDueRocks(connection, "2026-01-01 00:01:59");
     let [rocks] = await connection.execute("SELECT id, ore_remaining FROM planet_rocks WHERE planet_id = 1");
     assert.equal(Number(rocks[0].id), 10);
     assert.equal(Number(rocks[0].ore_remaining), 0);
-    await respawnDueRocks(connection, "2026-01-01 00:00:50");
+    await respawnDueRocks(connection, "2026-01-01 00:02:00");
     [rocks] = await connection.execute("SELECT id, ore_remaining, distance_ly FROM planet_rocks WHERE planet_id = 1");
     assert.notEqual(Number(rocks[0].id), 10);
     assert.ok(Number(rocks[0].ore_remaining) > 0 && Number(rocks[0].ore_remaining) <= 48);
@@ -103,17 +109,17 @@ test("shared rocks conserve reserves, deplete once, and respawn in game time", {
 
     await connection.execute("INSERT INTO player_mining_targets VALUES ('a', 's1', ?)", [rocks[0].id]);
     await connection.execute("UPDATE ships SET status = 'moving' WHERE id = 's1'");
-    assert.deepEqual(await mineSelectedRocks(connection, "2026-01-01 00:01:10"), {
+    assert.deepEqual(await mineSelectedRocks(connection, "2026-01-01 00:02:30"), {
       changedMiningPlayers: [], changedExperiencePlayers: [],
     });
     const [after] = await connection.execute("SELECT ore_reserve FROM planets WHERE id = 1");
     assert.equal(Number(after[0].ore_reserve), 48);
 
     await connection.execute("UPDATE ships SET status = 'idle' WHERE id = 's1'");
-    await connection.execute("UPDATE planet_mining SET last_cycle_at = '2026-01-01 00:01:10'");
+    await connection.execute("UPDATE planet_mining SET last_cycle_at = '2026-01-01 00:02:30'");
     await connection.execute("INSERT INTO planet_rocks (id, planet_id, slot_index, resource, distance_ly, ore_remaining) VALUES (100, 1, 1, 'Titanium', 10, 2)");
     await connection.execute("INSERT INTO player_mining_targets VALUES ('b', 's2', 100)");
-    const both = await mineSelectedRocks(connection, "2026-01-01 00:01:20");
+    const both = await mineSelectedRocks(connection, "2026-01-01 00:03:15");
     assert.deepEqual(new Set(both.changedExperiencePlayers), new Set(["a", "b"]));
     const [afterBoth] = await connection.execute("SELECT ore_reserve FROM planets WHERE id = 1");
     assert.equal(Number(afterBoth[0].ore_reserve), 46);

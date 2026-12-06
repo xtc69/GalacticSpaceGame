@@ -7,26 +7,6 @@
   padding: 8px;
 }
 
-.inventory-panel__section {
-  display: grid;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid rgba(115, 211, 208, .22);
-  background: rgba(7, 24, 35, .76);
-}
-
-.inventory-panel__section-heading span {
-  color: #73d3d0;
-  font: 10px ui-monospace, monospace;
-  letter-spacing: 1px;
-}
-
-.inventory-panel__section-heading h3 {
-  margin: 3px 0 0;
-  color: #e2f5f4;
-  font-size: 15px;
-}
-
 .inventory-panel__grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(60px, 1fr));
@@ -49,6 +29,7 @@
   color: #e2f5f4;
   text-align: center;
   font-size: 10px;
+  overflow-wrap: anywhere;
   cursor: grab;
 }
 
@@ -58,3 +39,6 @@
 .inventory-panel__close { border: 1px solid rgba(115, 211, 208, .36); background: rgba(115, 211, 208, .09); color: #c6e1df; cursor: pointer; }
 .inventory-panel__message { margin: 0; color: #91a9b0; font-size: 13px; line-height: 1.5; }
 .inventory-panel__message--error { color: #f19a91; }
+
+.inventory-panel__item--ore { cursor: default; border-color: rgba(115, 211, 208, .45); }
+.inventory-panel__item--ore .inventory-panel__item-icon { color: #9fb4ba; }

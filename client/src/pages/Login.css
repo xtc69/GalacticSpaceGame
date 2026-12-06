@@ -17,28 +17,15 @@
   gap: 12px;
 }
 
-.login__logo {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  background: var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  color: #0b1220;
+.app-logo.login__logo {
+  width: 34px;
+  height: 34px;
   margin-bottom: 4px;
 }
 
 .login__card h1 {
   font-size: 18px;
   margin: 0;
-}
-
-.login__subtitle {
-  color: var(--text-muted);
-  font-size: 13px;
-  margin: 0 0 8px;
 }
 
 .login__card label {
@@ -92,8 +79,32 @@
   cursor: pointer;
 }
 
+.login__discord {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid #5865f2;
+  border-radius: 6px;
+  color: #dce1ff;
+  background: rgba(88, 101, 242, .15);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.login__discord:hover { background: rgba(88, 101, 242, .3); }
+.login__discord:focus-visible { outline: 2px solid #c5cbff; outline-offset: 2px; }
+.login__discord svg { width: 20px; height: 20px; flex: 0 0 auto; }
+
 .login__error {
   color: #ff6b6b;
+  font-size: 12px;
+}
+
+.login__message {
+  color: var(--text-primary);
   font-size: 12px;
 }
 

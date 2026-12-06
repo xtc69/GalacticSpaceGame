@@ -2,15 +2,13 @@
   position: absolute;
   z-index: 1;
   inset: 145px 28px 125px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(220px, 290px);
-  gap: 12px;
   min-height: 0;
   font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
 .planet-site__field {
-  position: relative;
+  position: absolute;
+  inset: 0;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -60,9 +58,9 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
+  left: calc((100% - 302px) / 2);
   aspect-ratio: 1;
-  max-width: 100%;
+  max-width: calc(100% - 302px);
   transform: translateX(-50%);
 }
 .planet-site__route { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -165,14 +163,25 @@
 .rock-map__console { border-width: 0 0 0 1px; }
 
 .planet-site__console {
+  position: absolute;
+  z-index: 2;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+  width: 280px;
   overflow-y: auto;
   padding: 14px;
-  border: 1px solid rgba(115, 211, 208, .3);
-  background: rgba(5, 16, 25, .95);
+  border: 1px solid rgba(115, 211, 208, .4);
+  background: linear-gradient(160deg, rgba(10, 35, 45, .96), rgba(4, 15, 23, .96));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, .35);
   color: #a4bfc3;
   touch-action: pan-y;
 }
 .planet-site__console-head { display: grid; gap: 10px; }
+.planet-site__laser-status { display: flex; align-items: center; gap: 7px; color: #a4bfc3; font-weight: 600; text-transform: uppercase; letter-spacing: .5px; }
+.planet-site__laser-status span { width: 7px; height: 7px; border-radius: 50%; background: #71838b; }
+.planet-site__laser-status--active { color: #8de7bf; }
+.planet-site__laser-status--active span { background: #8de7bf; box-shadow: 0 0 8px #8de7bf; }
 .planet-site__console strong { display: block; color: #e4f3f4; }
 .planet-site__console small { display: block; color: #91aeb6; }
 .planet-site__console button {
@@ -195,14 +204,26 @@
 .planet-site__rock-list ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .planet-site__rock-list button { width: 100%; text-align: left; }
 .planet-site__rock-list button[aria-pressed="true"] { border-color: #e6c382; background: rgba(230, 195, 130, .12); }
+.planet-site__overview-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+.planet-site__overview-tabs button { width: auto; padding: 4px 8px; }
+.planet-site__overview-tabs button[aria-selected="true"] { border-color: #e6c382; background: rgba(230, 195, 130, .12); }
+.planet-site__overview-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.planet-site__overview-table th { text-align: left; color: #8fb2bb; font-weight: 600; }
+.planet-site__overview-table tr { cursor: pointer; }
+.planet-site__overview-table tbody tr:hover, .planet-site__overview-table tr[aria-selected="true"] { background: rgba(230, 195, 130, .12); }
+.planet-site__overview-table td button { width: auto; border: 0; background: none; padding: 2px 4px; }
+.planet-site__overview-table i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--rock-color); }
+.planet-site__overview-list { gap: 4px; }
+.planet-site__rock--unknown { pointer-events: none; opacity: .45; filter: grayscale(1); }
 .planet-site__cycle { display: grid; gap: 6px; margin-top: 16px; }
 .planet-site__contacts { display: grid; gap: 4px; margin-top: 16px; }
 .planet-site__pi { margin-top: 20px; padding-top: 12px; border-top: 1px solid rgba(115, 211, 208, .2); }
 .planet-site__console .planet-site__error { color: #f0a39c; }
 
 @media (max-width: 800px) {
-  .planet-site { inset: 135px 12px 110px; grid-template-columns: minmax(0, 1fr) minmax(170px, 40%); gap: 6px; }
-  .planet-site__console { padding: 8px; }
+  .planet-site { inset: 135px 12px 110px; }
+  .planet-site__stage { left: calc((100% - 40%) / 2); max-width: 60%; }
+  .planet-site__console { width: calc(40% - 20px); padding: 8px; }
   .planet-site__console-head { grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
   .rock-map__header { padding: 10px 12px; }
   .rock-map__body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(110px, 30%); }
@@ -211,5 +232,7 @@
   .rock-map__rock-circle { width: 26px; height: 26px; }
 }
 @media (max-width: 560px) {
-  .planet-site { grid-template-columns: 1fr; grid-template-rows: minmax(150px, 1fr) minmax(100px, 35%); }
+  .planet-site { display: grid; grid-template-columns: 1fr; grid-template-rows: minmax(150px, 1fr) minmax(100px, 35%); gap: 6px; }
+  .planet-site__field, .planet-site__console { position: relative; inset: auto; width: auto; }
+  .planet-site__stage { left: 50%; max-width: 100%; }
 }

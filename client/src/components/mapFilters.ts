@@ -1,4 +1,16 @@
 import type { Galaxy, GalaxyType, PlanetSecurityTier } from "./galaxyData";
+import type { MiningLocation } from "../api/client";
+
+export interface MiningSnapshot {
+  key: string;
+  token: string;
+  location: MiningLocation;
+  sampledAt: number;
+}
+
+export function currentMiningSnapshot(snapshot: MiningSnapshot | null, key: string, token: string | null, visible: boolean) {
+  return visible && token && snapshot?.token === token && snapshot.key === key ? snapshot : null;
+}
 
 export interface SystemSurvey {
   type: GalaxyType | null;

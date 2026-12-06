@@ -23,6 +23,7 @@ function publicError(res) {
 router.post("/register", async (req, res) => {
   const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
   const password = typeof req.body?.password === "string" ? req.body.password : "";
+  const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
 
   if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) {
     return res.status(400).json({
@@ -32,6 +33,9 @@ router.post("/register", async (req, res) => {
   if (password.length < 8 || Buffer.byteLength(password, "utf8") > 72) {
     return res.status(400).json({ error: "Password must be at least 8 characters and at most 72 bytes" });
   }
+  if (email.length > 254 || !/^[^\s@<>(),;:"\\[\]]+@[^\s@<>(),;:"\\[\]]+\.[^\s@<>(),;:"\\[\]]+$/.test(email)) {
+    return res.status(400).json({ error: "Enter a valid email address" });
+  }
 
   try {
     const id = randomUUID();
@@ -40,12 +44,13 @@ router.post("/register", async (req, res) => {
     await withTransaction(async (connection) => {
       await connection.execute(
         `INSERT INTO players
-          (id, username, passwordHash, credits, \`rank\`, level, experience_points, guild)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, username, passwordHash, email, email_verified, credits, \`rank\`, level, experience_points, guild)
+         VALUES (?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?)`,
         [
           id,
           username,
           passwordHash,
+          email,
           STARTING_PLAYER_PROFILE.credits,
           STARTING_PLAYER_PROFILE.rank,
           STARTING_PLAYER_PROFILE.level,
@@ -69,9 +74,7 @@ router.post("/register", async (req, res) => {
     });
 
     clearRememberCookie(res);
-    res.status(201).json({
-      token: signToken({ id, username }),
-    });
+    return res.status(201).json({ token: signToken({ id, username }) });
   } catch (error) {
     if (error.code === "ER_DUP_ENTRY") {
       return res.status(409).json({ error: "Username already taken" });

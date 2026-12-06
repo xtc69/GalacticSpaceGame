@@ -46,6 +46,12 @@ test("planet details show account-wide mining totals and report unavailable data
   };
   const render = (overrides = {}) => renderToStaticMarkup(React.createElement(PlanetCommandPanel, { ...props, ...overrides }));
   const html = render();
+  assert.match(html, /aria-label="Planet operation sections"/);
+  assert.match(html, /aria-pressed="true">Overview<\/button>/);
+  assert.match(html, /aria-label="Overview content"/);
+  assert.match(html, /aria-label="Planet building slots" hidden=""/);
+  assert.match(html, /aria-label="Mining operation" hidden=""/);
+  assert.match(html, /aria-label="Threat scan" hidden=""/);
   assert.match(html, /width:min\(900px/);
   assert.match(html, /height:min\(680px/);
   for (const section of ["Planet overview", "Planet building slots", "Mining operation", "Threat scan"]) {

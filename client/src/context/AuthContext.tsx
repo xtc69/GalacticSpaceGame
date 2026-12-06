@@ -9,7 +9,7 @@ interface AuthContextValue {
   initializing: boolean;
   error: string | null;
   login: (username: string, password: string, rememberMe: boolean) => Promise<void>;
-  register: (username: string, password: string) => Promise<void>;
+  register: (username: string, password: string, email: string) => Promise<void>;
   logout: () => void;
   refreshPlayer: () => Promise<void>;
 }
@@ -55,21 +55,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       disconnectSocket();
       return;
     }
+    let active = true;
     connectSocket(token);
-    refreshPlayer().catch(() => {
-      setToken(null);
-      void api.logout().catch((err: unknown) => {
-        console.error("Failed to clear invalid remembered login cookie:", err);
-      });
+    api.me(token).then((me) => {
+      if (active) setPlayer(me);
+    }).catch(() => {
+      if (active) {
+        setToken(null);
+        void api.logout().catch((err: unknown) => {
+          console.error("Failed to clear invalid remembered login cookie:", err);
+        });
+      }
     });
-    return () => disconnectSocket();
-  }, [token, refreshPlayer]);
+    return () => {
+      active = false;
+      disconnectSocket();
+    };
+  }, [token]);
 
   const login = useCallback(async (username: string, password: string, rememberMe: boolean) => {
     setLoading(true);
     setError(null);
     try {
       const { token: newToken } = await api.login(username, password, rememberMe);
+      if (newToken !== token) setPlayer(null);
       setToken(newToken);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
@@ -77,13 +86,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [token]);
 
-  const register = useCallback(async (username: string, password: string) => {
+  const register = useCallback(async (username: string, password: string, email: string) => {
     setLoading(true);
     setError(null);
     try {
-      const { token: newToken } = await api.register(username, password);
+      const { token: newToken } = await api.register(username, password, email);
+      if (newToken !== token) setPlayer(null);
       setToken(newToken);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed");
@@ -91,7 +101,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [token]);
 
   const logout = useCallback(() => {
     setToken(null);

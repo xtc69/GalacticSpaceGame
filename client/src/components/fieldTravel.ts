@@ -19,6 +19,14 @@ export function rockFieldPoint(rockId: number, distanceKm: number, seed: number)
   return { x: Math.cos(angle) * distanceKm, y: Math.sin(angle) * distanceKm };
 }
 
+// Unidentified rock signatures drawn before a scan; the field layout uses the same scale as scanned rocks.
+export function unscannedRockPoints(seed: number, count = 16): FieldPoint[] {
+  return Array.from({ length: count }, (_, index) => {
+    const distanceKm = (0.12 + hash01(index + 101, seed) * 0.88) * FIELD_MAX_KM;
+    return rockFieldPoint(-(index + 1), distanceKm, seed);
+  });
+}
+
 export function fieldPercent(point: FieldPoint) {
   const scale = FIELD_RADIUS_PERCENT / FIELD_MAX_KM;
   return { left: `${50 + point.x * scale}%`, top: `${50 + point.y * scale}%` };

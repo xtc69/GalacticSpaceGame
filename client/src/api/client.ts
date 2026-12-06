@@ -33,10 +33,10 @@ export const api = {
     }),
   session: () => request<{ token: string }>("/api/auth/session"),
   logout: () => request<void>("/api/auth/logout", { method: "POST" }),
-  register: (username: string, password: string) =>
+  register: (username: string, password: string, email: string) =>
     request<{ token: string }>("/api/auth/register", {
       method: "POST",
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username, password, email }),
     }),
   me: (token: string) => request<Player>("/api/game/me", {}, token),
   exploredSystems: (token: string) =>
@@ -154,6 +154,8 @@ export const api = {
       { method: "PUT", body: JSON.stringify({ timeMultiplier }) },
       token,
     ),
+  adminMetrics: (token: string) =>
+    request<AdminMetrics>("/api/game/admin/metrics", {}, token),
   adminResetProgress: (token: string) =>
     request<{ success: boolean; playersReset: number }>(
       "/api/game/admin/reset-progress",
@@ -196,6 +198,8 @@ export const api = {
     ),
   combatLog: (token: string) => request<CombatEvent[]>("/api/game/combat-log", {}, token),
   economy: (token: string) => request<MarketEntry[]>("/api/game/economy", {}, token),
+  oreStock: (token: string) =>
+    request<{ ores: Array<{ resource: string; held: number; mined: number }> }>("/api/game/ore-stock", {}, token),
   wallet: (token: string) => request<WalletStatus>("/api/game/wallet", {}, token),
   trade: (token: string, type: "buy" | "sell", resource: string, quantity: number) =>
     request<{ success: boolean; credits: number }>("/api/game/wallet/trade", {
@@ -211,6 +215,39 @@ export const api = {
 };
 
 export const API_BASE_URL = API_URL;
+
+export interface AdminMetricSample {
+  at: number;
+  gameTime: string | null;
+  speed: number;
+  players: number;
+  credits: number;
+  oreHeld: number;
+  oreMined: number;
+  ships: number;
+  shipsBuilding: number;
+  shipsDocked: number;
+  shipsMoving: number;
+  prices: Record<string, number>;
+  priceIndex: number;
+  creditsFromSales: number;
+  creditsSpent: number;
+  transactions: number;
+  battles: number;
+  attackerWins: number;
+  defenderWins: number;
+  casualties: number;
+  pvpRewards: number;
+  combatEvents: number;
+  drops: number;
+  dropsLooted: number;
+}
+
+export interface AdminMetrics {
+  intervalMs: number;
+  speeds: number[];
+  samples: AdminMetricSample[];
+}
 
 export interface Player {
   id: string;
@@ -351,6 +388,7 @@ export interface MiningLocation {
     rockId: number;
     elapsedGameSeconds: number;
     cycleSeconds: number;
+    laserLevel?: number;
     timeMultiplier: number;
   } | null;
   rocks: Array<{
@@ -597,6 +635,8 @@ export const fleetApi = {
     }, token),
   ships: (token: string) =>
     request<{ ships: FleetShip[] }>("/api/fleet/ships", {}, token),
+  shipSlots: (token: string) =>
+    request<{ total: number; max: number }>("/api/fleet/slots", {}, token),
   equipMiningTool: (token: string, shipId: string, equipped: boolean, itemId?: string) =>
     request<{ success: boolean }>(`/api/fleet/ship/${encodeURIComponent(shipId)}/mining-tool`, {
       method: "PUT",

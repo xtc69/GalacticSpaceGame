@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   fleetApi,
@@ -15,6 +15,7 @@ import { MiningCycleDisplay } from "./MiningCycleDisplay";
 import { useWindowFrame, type WindowLayout } from "./windowLayout";
 import { useOutsidePointerDown } from "./useOutsidePointerDown";
 import { PinButton } from "./PinButton";
+import { WindowBarControls } from "./WindowBarControls";
 
 interface PlanetCommandPanelProps {
   planet: Planet;
@@ -46,6 +47,9 @@ const BUILDING_OPTIONS: Array<{ type: PlanetBuildingType; name: string }> = [
   { type: "liquid_extractor", name: "Liquid Extractor" },
   { type: "colony_center", name: "Colony Center" },
 ];
+
+const OPERATION_SECTIONS = ["Overview", "Construction", "Mining", "Threats"] as const;
+type OperationSection = typeof OPERATION_SECTIONS[number];
 
 function getBuildingName(building: PlanetBuilding) {
   return BUILDING_OPTIONS.find((option) => option.type === building.buildingType)?.name
@@ -96,6 +100,8 @@ export function PlanetCommandPanel({
   const [constructionError, setConstructionError] = useState<string | null>(null);
   const [constructionNotice, setConstructionNotice] = useState("");
   const [notice, setNotice] = useState("");
+  const [section, setSection] = useState<OperationSection>("Overview");
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const selectedShip = ships.find((ship) => ship.id === selectedShipId);
 
   useEffect(() => {
@@ -347,12 +353,22 @@ export function PlanetCommandPanel({
           </strong>
           <small>Zone Level {planet.zoneLevel} · {planet.activity}</small>
         </div>
+        <WindowBarControls frame={windowFrame} label="planet operations window" />
         <PinButton label="planet operations window" pinned={pinned} onToggle={onTogglePin} />
-        <button className="planet-panel__close" onClick={onClose} aria-label="Close planet details">×</button>
+        <button className="planet-panel__close" onClick={onClose} aria-label="Close planet operations">×</button>
       </header>
       {error && <p className="planet-panel__error planet-panel__operation-error" role="alert">{error}</p>}
-      <div className="planet-panel__workspace-body">
-        <section className="planet-panel__operation planet-panel__overview" aria-label="Planet overview" tabIndex={0}>
+      <nav className="planet-panel__sections" aria-label="Planet operation sections">
+        {OPERATION_SECTIONS.map((item) => (
+          <button key={item} type="button" aria-pressed={section === item} onClick={() => {
+            setSection(item);
+            if (bodyRef.current) bodyRef.current.scrollTop = 0;
+          }}>{item}</button>
+        ))}
+      </nav>
+      <p className="planet-panel__scroll-hint">Scroll or use arrow keys to see more when needed.</p>
+      <div ref={bodyRef} className="planet-panel__workspace-body" tabIndex={0} aria-label={`${section} content`}>
+        <section className="planet-panel__operation planet-panel__overview" aria-label="Planet overview" hidden={section !== "Overview"}>
           <div className="planet-panel__operation-head"><strong>Planet overview</strong></div>
           <div className={`planet-panel__zone planet-panel__zone--${planet.zoneLevel}`}>
             <span>Zone Level {planet.zoneLevel}</span>
@@ -469,7 +485,7 @@ export function PlanetCommandPanel({
           )}
         </section>
 
-        <section className="planet-panel__operation planet-panel__construction" aria-label="Planet building slots" tabIndex={0}>
+        <section className="planet-panel__operation planet-panel__construction" aria-label="Planet building slots" hidden={section !== "Construction"}>
           <div className="planet-panel__operation-head">
             <strong>Colony construction</strong>
             <span>{construction ? `${construction.buildings.length} / ${construction.capacity} slots used` : `${planet.buildingSlots} slots`}</span>
@@ -576,7 +592,7 @@ export function PlanetCommandPanel({
           {constructionNotice && <p className="planet-panel__notice" role="status">{constructionNotice}</p>}
         </section>
 
-        <section className="planet-panel__operation" aria-label="Mining operation" tabIndex={0}>
+        <section className="planet-panel__operation" aria-label="Mining operation" hidden={section !== "Mining"}>
           <div className="planet-panel__operation-head">
             <strong>Ore extraction</strong>
             <button type="button" onClick={refreshMiningStatus} disabled={loading || working}>Refresh</button>
@@ -620,7 +636,7 @@ export function PlanetCommandPanel({
           </section>
         </section>
 
-        <section className="planet-panel__operation" aria-label="Threat scan" tabIndex={0}>
+        <section className="planet-panel__operation" aria-label="Threat scan" hidden={section !== "Threats"}>
           <div className="planet-panel__operation-head">
             <strong>Threat scan</strong>
             {contacts && <span>{contacts.length} contacts</span>}
@@ -643,12 +659,6 @@ export function PlanetCommandPanel({
           )}
         </section>
       </div>
-      <button
-        className="window-frame__resize-handle"
-        type="button"
-        aria-label="Resize planet operations window"
-        onPointerDown={windowFrame.onResizeStart}
-      />
     </aside>
   );
 }

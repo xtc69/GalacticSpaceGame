@@ -134,6 +134,9 @@ interface WindowFrame {
   style: CSSProperties;
   onMoveStart: (event: ReactPointerEvent<HTMLElement>) => void;
   onResizeStart: (event: ReactPointerEvent<HTMLElement>) => void;
+  opacity: number;
+  scaleBy: (factor: number) => void;
+  setOpacity: (opacity: number) => void;
 }
 
 export function useWindowFrame(
@@ -243,5 +246,30 @@ export function useWindowFrame(
     },
     onMoveStart: (event) => startPointerInteraction(event, false),
     onResizeStart: (event) => startPointerInteraction(event, true),
+    opacity: normalizedLayout.opacity,
+    scaleBy: (factor) => {
+      const frame = ref.current;
+      const bounds = frame?.offsetParent instanceof HTMLElement
+        ? frame.offsetParent.getBoundingClientRect()
+        : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+      const rect = frame?.getBoundingClientRect();
+      const base = rect ? {
+        ...layoutRef.current,
+        left: (rect.left - bounds.left) / Math.max(1, bounds.width) * 100,
+        top: (rect.top - bounds.top) / Math.max(1, bounds.height) * 100,
+        width: rect.width / Math.max(1, bounds.width) * 100,
+        height: rect.height / Math.max(1, bounds.height) * 100,
+      } : layoutRef.current;
+      const next = normalizeWindowLayout({ ...base, width: base.width * factor, height: base.height * factor });
+      layoutRef.current = next;
+      setLayout(next);
+      onCommit(next);
+    },
+    setOpacity: (opacity) => {
+      const next = normalizeWindowLayout({ ...layoutRef.current, opacity });
+      layoutRef.current = next;
+      setLayout(next);
+      onCommit(next);
+    },
   };
 }

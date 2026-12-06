@@ -3,11 +3,11 @@ export type MapHotkeyAction =
   | "rotateLeft" | "rotateRight" | "zoomIn" | "zoomOut"
   | "selectShip1" | "selectShip2" | "selectShip3" | "selectShip4"
   | "target" | "warp" | "fire"
-  | "systemFlight" | "systemMining" | "systemForge" | "systemArchive" | "systemTrade"
+  | "systemFlight" | "systemMining" | "miningLaser" | "systemForge" | "systemArchive" | "systemTrade"
   | "toggleFleet" | "toggleScanner" | "inventory";
 
 export type MapHotkeys = Record<MapHotkeyAction, string>;
-export type HotbarAction = "fleet" | "scanner" | "ship" | "mine" | "inventory";
+export type HotbarAction = "fleet" | "scanner" | "ship" | "mine" | "laser" | "inventory";
 
 export const HOTBAR_ITEMS: Array<{
   id: HotbarAction;
@@ -18,6 +18,7 @@ export const HOTBAR_ITEMS: Array<{
   { id: "scanner", label: "Scan", shortcut: "toggleScanner" },
   { id: "ship", label: "Ship", shortcut: "selectShip1" },
   { id: "mine", label: "Mine", shortcut: "systemMining" },
+  { id: "laser", label: "Laser", shortcut: "miningLaser" },
   { id: "inventory", label: "Inventory", shortcut: "inventory" },
 ];
 
@@ -41,6 +42,7 @@ export const DEFAULT_MAP_HOTKEYS: MapHotkeys = {
   fire: "Space",
   systemFlight: "F1",
   systemMining: "F2",
+  miningLaser: "L",
   systemForge: "F3",
   systemArchive: "F4",
   systemTrade: "F5",

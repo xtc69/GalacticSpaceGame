@@ -36,3 +36,16 @@ body {
 button {
   font-family: inherit;
 }
+
+.app-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  color: #01040a;
+  font-size: 18px;
+}

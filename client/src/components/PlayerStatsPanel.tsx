@@ -4,6 +4,7 @@ import { StatBar } from "./StatBar";
 import { useWindowFrame, type WindowLayout } from "./windowLayout";
 import { useOutsidePointerDown } from "./useOutsidePointerDown";
 import { PinButton } from "./PinButton";
+import { WindowBarControls } from "./WindowBarControls";
 import "./PlayerStatsPanel.css";
 
 interface PlayerStatsPanelProps {
@@ -58,6 +59,7 @@ export function PlayerStatsPanel({
         ⠿
       </button>
       {!collapsed && <PinButton label="fleet and status window" pinned={pinned} onToggle={onTogglePin} className="stats-panel__pin" />}
+      {!collapsed && <WindowBarControls frame={windowFrame} label="fleet and status window" />}
       <button
         className="stats-panel__toggle"
         type="button"
@@ -188,12 +190,6 @@ export function PlayerStatsPanel({
           </div>
         </div>
       )}
-      <button
-        className="window-frame__resize-handle"
-        type="button"
-        aria-label="Resize fleet and status window"
-        onPointerDown={windowFrame.onResizeStart}
-      />
     </aside>
   );
 }

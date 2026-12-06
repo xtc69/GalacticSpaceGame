@@ -16,6 +16,10 @@ const RESEARCH_CATEGORIES = [
     description: "Advance ship weapons, shields, and hull strength.",
   },
   {
+    name: "Shipbuilding",
+    description: "Unlock extra ship slots and speed up construction.",
+  },
+  {
     name: "NPC & Alliance",
     description: "Improve scanning and unlock alliance and NPC bonuses.",
   },
@@ -27,6 +31,8 @@ const RESEARCH_REWARDS: Record<string, string> = {
   ship_weapons: "Ship weapon bonuses planned",
   ship_shields: "Ship shield bonuses planned",
   ship_hull: "Ship hull bonuses planned",
+  shipyard_berths: "+1 ship slot per level (4 base, 7 maximum)",
+  drydock: "-10% ship build time per level",
   scanning_1: "Range: 8 ly initially, 18 ly at level 1, 40 ly at level 2. Level 3 has no further range increase yet.",
   alliance_member_slots: "Alliance member slots planned",
   alliance_experience: "+10% experience per level from all activities",

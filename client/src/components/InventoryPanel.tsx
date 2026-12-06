@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { fleetApi, type FleetUpdate, type InventoryItem } from "../api/client";
+import { api, fleetApi, type FleetUpdate, type InventoryItem } from "../api/client";
 import { subscribeSocket } from "../api/socket";
 import { useAuth } from "../context/AuthContext";
 import type { Socket } from "socket.io-client";
@@ -10,6 +10,7 @@ const LIVE_REFRESH_INTERVAL_MS = 5_000;
 export function InventoryPanel() {
   const { token } = useAuth();
   const [items, setItems] = useState<InventoryItem[]>([]);
+  const [ores, setOres] = useState<Array<{ resource: string; held: number; mined: number }>>([]);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -51,9 +52,13 @@ export function InventoryPanel() {
       if (manual) setLoading(true);
       setError(null);
       try {
-        const itemResult = await fleetApi.inventory(token);
+        const [itemResult, oreResult] = await Promise.all([
+          fleetApi.inventory(token),
+          api.oreStock(token),
+        ]);
         if (active) {
           setItems(itemResult.items);
+          setOres(oreResult.ores);
         }
       } catch (loadError) {
         if (active) {
@@ -126,32 +131,36 @@ export function InventoryPanel() {
       {error && <p className="inventory-panel__message inventory-panel__message--error" role="alert">{error}</p>}
       {actionError && <p className="inventory-panel__message inventory-panel__message--error" role="alert">{actionError}</p>}
 
-      <section className="inventory-panel__section" aria-labelledby="inventory-items-title">
-        <div className="inventory-panel__section-heading">
-          <div><span>ACCOUNT STORAGE</span><h3 id="inventory-items-title">Storage unit</h3></div>
-        </div>
-        {loading && <p className="inventory-panel__message">Loading…</p>}
-        <div className="inventory-panel__grid" aria-label="Item inventory"
-          onDragOver={(event) => {
-            if (!busy && event.dataTransfer.types.includes("application/x-space-ship-cutter")) event.preventDefault();
-          }}
-          onDrop={(event) => {
-            const shipId = event.dataTransfer.getData("application/x-space-ship-cutter");
-            if (shipId && !busy) { event.preventDefault(); void unequip(shipId); }
-          }}>
-          {items.map((item) => (
-            <div className="inventory-panel__item" key={item.id} draggable={!busy}
-              onDragStart={(event) => event.dataTransfer.setData("application/x-space-inventory-item", item.id)}>
-              <span className="inventory-panel__item-icon" aria-hidden="true">◇</span>
-              <strong>{item.name}</strong>
-              <small>Level {item.itemLevel}</small>
-            </div>
-          ))}
-          {Array.from({ length: Math.max(0, 8 - items.length) }, (_, index) => (
-            <div key={`empty-${index}`} className="inventory-panel__item inventory-panel__item--empty" aria-label="Empty inventory slot" />
-          ))}
-        </div>
-      </section>
+      {loading && <p className="inventory-panel__message">Loading…</p>}
+      <div className="inventory-panel__grid" aria-label="Item inventory"
+        onDragOver={(event) => {
+          if (!busy && event.dataTransfer.types.includes("application/x-space-ship-cutter")) event.preventDefault();
+        }}
+        onDrop={(event) => {
+          const shipId = event.dataTransfer.getData("application/x-space-ship-cutter");
+          if (shipId && !busy) { event.preventDefault(); void unequip(shipId); }
+        }}>
+        {items.map((item) => (
+          <div className="inventory-panel__item" key={`item-${item.id}`} draggable={!busy}
+            onDragStart={(event) => event.dataTransfer.setData("application/x-space-inventory-item", item.id)}>
+            <span className="inventory-panel__item-icon" aria-hidden="true">◇</span>
+            <strong>{item.name}</strong>
+            <small>Level {item.itemLevel}</small>
+          </div>
+        ))}
+        {ores.map((ore) => (
+          <div className="inventory-panel__item inventory-panel__item--ore" key={`ore-${ore.resource}`}
+            title={`${ore.mined.toLocaleString()} taken from rock reserves; ${ore.held.toLocaleString()} in storage`}>
+            <span className="inventory-panel__item-icon" aria-hidden="true">⬢</span>
+            <strong>{ore.resource}</strong>
+            <small>{ore.held.toLocaleString()} held</small>
+            <small>−{ore.mined.toLocaleString()} from rock</small>
+          </div>
+        ))}
+        {Array.from({ length: Math.max(0, 8 - items.length - ores.length) }, (_, index) => (
+          <div key={`empty-${index}`} className="inventory-panel__item inventory-panel__item--empty" aria-label="Empty inventory slot" />
+        ))}
+      </div>
     </div>
   );
 }

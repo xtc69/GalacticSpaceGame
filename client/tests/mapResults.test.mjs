@@ -56,7 +56,7 @@ test("the galaxy chart renders anonymous signals according to each account's dis
   t.after(() => server.close());
   const { GalaxyMap } = await server.ssrLoadModule("/src/components/GalaxyMap.tsx");
   const { createGalaxies } = await server.ssrLoadModule("/src/components/galaxyData.ts");
-  const galaxies = createGalaxies(null, new Date("2026-07-01"), true);
+  const galaxies = createGalaxies(null, "Summer", true);
   const props = {
     ships: [], selectedShipId: null, homePlanet: null, token: null,
     discoveredGalaxyIds: [1], surveyedGalaxyIds: [], commandDeckHost: null,
@@ -64,6 +64,7 @@ test("the galaxy chart renders anonymous signals according to each account's dis
   };
   const render = (discoveredGalaxyIds) => renderToStaticMarkup(React.createElement(GalaxyMap, { ...props, discoveredGalaxyIds }));
   const first = render([1]);
+  assert.doesNotMatch(first, /Farming/);
   assert.equal((first.match(/class="galaxy-map__signal"/g) ?? []).length, 4799);
   assert.match(first, /aria-label="Map navigation"/);
   assert.match(first, /aria-current="page">Galaxy<\/button>/);

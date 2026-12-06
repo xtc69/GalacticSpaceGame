@@ -9,12 +9,21 @@ import {
   GAME_TIME_MULTIPLIERS,
   getGameTimeMultiplier,
   getSimulationStatus,
+  resetGameClock,
   resetGameTimeMultiplier,
   setGameTimeMultiplier,
 } from "../services/simulationConfig.js";
+import {
+  METRICS_SAMPLE_INTERVAL_MS,
+  clearMetricSamples,
+  collectMetricSample,
+  getMetricSamples,
+  pushMetricSample,
+} from "../services/balanceMetrics.js";
 import { resetServerRuntime } from "../services/serverRuntime.js";
 import { RESEARCH_DEFINITIONS } from "../services/researchCatalog.js";
 import { finishDueResearch } from "../services/researchProgress.js";
+import { miningCycleSeconds } from "../services/miningCycle.js";
 import { canMineOre, initializePlanetRocks, ROCK_KM_PER_UNIT } from "../services/miningRocks.js";
 
 const router = Router();
@@ -50,6 +59,8 @@ router.post("/admin/reset-progress", requireAdmin, async (req, res) => {
     const result = await resetAllPlayerProgress();
     resetServerRuntime();
     resetGameTimeMultiplier();
+    resetGameClock();
+    clearMetricSamples();
     io.emit("simulation:status", getSimulationStatus());
     io.emit("game:reset");
     return res.json({ success: true, ...result });
@@ -71,6 +82,52 @@ router.put("/admin/simulation-speed", requireAdmin, (req, res) => {
   const status = getSimulationStatus();
   req.app.get("io").emit("simulation:status", status);
   return res.json({ timeMultiplier: getGameTimeMultiplier() });
+});
+
+router.get("/admin/metrics", requireAdmin, async (_req, res) => {
+  try {
+    if (getMetricSamples().length === 0) pushMetricSample(await collectMetricSample());
+    return res.json({
+      intervalMs: METRICS_SAMPLE_INTERVAL_MS,
+      speeds: GAME_TIME_MULTIPLIERS,
+      samples: getMetricSamples(),
+    });
+  } catch (error) {
+    console.error("Failed to load balance metrics:", error);
+    return res.status(500).json({ error: "Unable to load balance metrics" });
+  }
+});
+
+router.get("/ore-stock", async (req, res) => {
+  try {
+    const rows = await executeQuery(
+      `SELECT o.resource, COALESCE(h.amount, 0) AS held, COALESCE(m.mined, 0) AS mined
+       FROM (
+         SELECT resource FROM player_resources WHERE player_id = ?
+         UNION
+         SELECT p.resource FROM planet_mining pm JOIN planets p ON p.id = pm.planet_id
+         WHERE pm.player_id = ? AND pm.ore_mined > 0
+       ) o
+       LEFT JOIN player_resources h ON h.player_id = ? AND h.resource = o.resource
+       LEFT JOIN (
+         SELECT p.resource, SUM(pm.ore_mined) AS mined
+         FROM planet_mining pm JOIN planets p ON p.id = pm.planet_id
+         WHERE pm.player_id = ?
+         GROUP BY p.resource
+       ) m ON m.resource = o.resource
+       ORDER BY o.resource`,
+      [req.user.sub, req.user.sub, req.user.sub, req.user.sub],
+    );
+    return res.json({
+      ores: rows.map((row) => ({
+        resource: row.resource,
+        held: Number(row.held),
+        mined: Number(row.mined),
+      })),
+    });
+  } catch (error) {
+    return handleDatabaseError(res, error, "Failed to load ore stock:");
+  }
 });
 
 function handleDatabaseError(res, error, message) {
@@ -691,6 +748,7 @@ router.get("/mining", async (req, res) => {
       [req.user.sub],
     );
 
+    const cycleSeconds = await targetCycleSeconds(req.user.sub);
     return res.json({
       planetName: mining.planetName,
       resource: mining.resource,
@@ -699,9 +757,9 @@ router.get("/mining", async (req, res) => {
       oreMined: Number(mining.oreMined),
       cutterAvailable: Boolean(Number(mining.cutterAvailable)),
       orePerCycle: Number(mining.isMining) && Number(mining.oreReserve) > 0 ? 1 : 0,
-      cycleSeconds: 10,
+      cycleSeconds,
       cycleElapsedSeconds: Number(mining.isMining) && Number(mining.oreReserve) > 0
-        ? (Number(mining.cycleElapsedMicroseconds ?? 0) % 10_000_000) / 1_000_000
+        ? (Number(mining.cycleElapsedMicroseconds ?? 0) % (cycleSeconds * 1_000_000)) / 1_000_000
         : 0,
       timeMultiplier: getGameTimeMultiplier(),
       resourceSummary: resourceSummary.map((entry) => ({
@@ -1082,15 +1140,29 @@ async function readPlanetMiningStatus(playerId, galaxyId, planetNumber) {
   return rows[0] ?? null;
 }
 
+async function targetCycleSeconds(playerId) {
+  const rows = await executeQuery(
+    `SELECT d.weapon_level AS weaponLevel
+     FROM player_mining_targets t
+     JOIN ships s ON s.id = t.ship_id
+     LEFT JOIN ship_designs d ON d.id = s.design_id
+     WHERE t.player_id = ?
+     LIMIT 1`,
+    [playerId],
+  );
+  return miningCycleSeconds({ weaponLevel: rows[0]?.weaponLevel ?? 1, resource: rows[0]?.resource });
+}
+
 router.get("/mining/location/:shipId", async (req, res) => {
   try {
     const ships = await executeQuery(
       `SELECT s.status, s.mining_tool AS miningTool, s.location_name AS locationName,
               s.location_planet_id AS planetId, p.name AS planetName,
-              g.name AS galaxyName
+              g.name AS galaxyName, d.weapon_level AS weaponLevel
        FROM ships s
        LEFT JOIN planets p ON p.id = s.location_planet_id
        LEFT JOIN galaxies g ON g.id = p.galaxy_id
+       LEFT JOIN ship_designs d ON d.id = s.design_id
        WHERE s.id = ? AND s.player_id = ?
        LIMIT 1`,
       [req.params.shipId, req.user.sub],
@@ -1139,6 +1211,7 @@ router.get("/mining/location/:shipId", async (req, res) => {
     const activeRock = ship.miningTool === "laser_cutter"
       ? rocks.find((rock) => Number(rock.selected) && rock.cycleElapsedMicroseconds !== null)
       : null;
+    const cycleSeconds = miningCycleSeconds({ weaponLevel: ship.weaponLevel ?? 1, resource: activeRock?.resource });
     return res.json({
       location: { name: ship.planetName, galaxyName: ship.galaxyName, kind: "planet" },
       players: players.map((player) => ({
@@ -1149,8 +1222,9 @@ router.get("/mining/location/:shipId", async (req, res) => {
       timeMultiplier: getGameTimeMultiplier(),
       miningCycle: activeRock ? {
         rockId: Number(activeRock.id),
-        elapsedGameSeconds: Math.min(10, Number(activeRock.cycleElapsedMicroseconds) / 1_000_000),
-        cycleSeconds: 10,
+        elapsedGameSeconds: Math.min(cycleSeconds, Number(activeRock.cycleElapsedMicroseconds) / 1_000_000),
+        cycleSeconds,
+        laserLevel: Math.max(1, Number(ship.weaponLevel) || 1),
         timeMultiplier: getGameTimeMultiplier(),
       } : null,
       rocks: rocks.map((rock) => ({
@@ -1240,24 +1314,43 @@ router.put("/mining/location/:shipId/target", async (req, res) => {
       if (Number(rock.ore_remaining) <= 0 || Number(ship.ore_reserve) <= 0 || Number(rock.distance_ly) > 90) {
         throw Object.assign(new Error("This rock is depleted or out of mining range"), { status: 409 });
       }
+      const [rockTargets] = await connection.execute(
+        "SELECT player_id FROM player_mining_targets WHERE rock_id = ? FOR UPDATE",
+        [rock.id],
+      );
+      if (rockTargets.length && rockTargets[0].player_id !== req.user.sub) {
+        throw Object.assign(new Error("This rock is currently unavailable"), { status: 409 });
+      }
+      const [playerTargets] = await connection.execute(
+        "SELECT player_id FROM player_mining_targets WHERE player_id = ? FOR UPDATE",
+        [req.user.sub],
+      );
       await connection.execute(
         `INSERT INTO planet_mining (planet_id, player_id, last_cycle_at)
          VALUES (?, ?, ?)
          ON DUPLICATE KEY UPDATE last_cycle_at = VALUES(last_cycle_at)`,
         [ship.planet_id, req.user.sub, clock[0].game_time_at],
       );
-      await connection.execute(
-        `INSERT INTO player_mining_targets (player_id, ship_id, rock_id)
-         VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE ship_id = VALUES(ship_id), rock_id = VALUES(rock_id)`,
-        [req.user.sub, ship.id, rock.id],
-      );
+      if (playerTargets.length) {
+        await connection.execute(
+          "UPDATE player_mining_targets SET ship_id = ?, rock_id = ? WHERE player_id = ?",
+          [ship.id, rock.id, req.user.sub],
+        );
+      } else {
+        await connection.execute(
+          "INSERT INTO player_mining_targets (player_id, ship_id, rock_id) VALUES (?, ?, ?)",
+          [req.user.sub, ship.id, rock.id],
+        );
+      }
     });
     const io = req.app.get("io");
     if (io) io.to(req.user.sub).emit("fleet:update", { resources: ["mining"] });
     return res.json({ success: true });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
+    if (error.code === "ER_DUP_ENTRY") {
+      return res.status(409).json({ error: "This rock is currently unavailable" });
+    }
     return handleDatabaseError(res, error, "Failed to select a mining rock:");
   }
 });
@@ -1296,6 +1389,7 @@ router.get("/mining/planet/:galaxyId/:planetNumber", async (req, res) => {
       coordinates.planetNumber,
     );
     if (!mining) return res.status(404).json({ error: "Planet not found" });
+    const cycleSeconds = await targetCycleSeconds(req.user.sub);
     return res.json({
       planetId: Number(mining.planetId),
       planetName: mining.planetName,
@@ -1307,9 +1401,9 @@ router.get("/mining/planet/:galaxyId/:planetNumber", async (req, res) => {
       oreMined: Number(mining.oreMined),
       cutterAvailable: Boolean(Number(mining.cutterAvailable)),
       orePerCycle: Number(mining.isMining) && Number(mining.oreReserve) > 0 ? 1 : 0,
-      cycleSeconds: 10,
+      cycleSeconds,
       cycleElapsedSeconds: Number(mining.isMining) && Number(mining.oreReserve) > 0
-        ? (Number(mining.cycleElapsedMicroseconds ?? 0) % 10_000_000) / 1_000_000
+        ? (Number(mining.cycleElapsedMicroseconds ?? 0) % (cycleSeconds * 1_000_000)) / 1_000_000
         : 0,
       timeMultiplier: getGameTimeMultiplier(),
     });

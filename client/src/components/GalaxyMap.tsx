@@ -6,7 +6,6 @@ import {
   type HomePlanet,
   type HomeworldMiningStatus,
   type NearbyPlayer,
-  type MiningLocation,
   type FleetUpdate,
   type Ship,
 } from "../api/client";
@@ -22,11 +21,12 @@ import {
   getWeatherColor,
   GALAXY_TYPE_DETAILS,
   type Galaxy,
+  type GalaxySeason,
   type GalaxyType,
   type PlanetResourceRarity,
   type PlanetSecurityTier,
 } from "./galaxyData";
-import { filterMapGalaxies, filterMapPlanets, unexploredMapGalaxies, type SystemSurvey } from "./mapFilters";
+import { currentMiningSnapshot, filterMapGalaxies, filterMapPlanets, unexploredMapGalaxies, type MiningSnapshot, type SystemSurvey } from "./mapFilters";
 import { PlanetCommandPanel } from "./PlanetCommandPanel";
 import { PlanetMiningView } from "./PlanetMiningView";
 import { MapResults } from "./MapResults";
@@ -37,6 +37,7 @@ import { DEFAULT_MAP_VIEWPORT, GALAXY_MAP_HALF_EXTENT, GALAXY_MIN_ZOOM, MAX_ZOOM
 import { getGalaxyIndexViewport, getShipMapRoute, getShipProgress, getShipViewTransition } from "./shipMap";
 import { ShipFuelBar, ShipMapMarker, TravelEta } from "./ShipMapMarker";
 import { ShipWindow } from "./ShipWindow";
+import { TravelPlan } from "./TravelPlan";
 import { InventoryPanel } from "./InventoryPanel";
 import "./GalaxyMap.css";
 
@@ -72,6 +73,7 @@ interface GalaxyMapProps {
   miningStatus: HomeworldMiningStatus | null;
   miningStatusError: string | null;
   homePlanet: HomePlanet | null;
+  gameSeason: GalaxySeason | null;
   discoveredGalaxyIds: number[];
   surveyedGalaxyIds: number[];
   explorationError: string | null;
@@ -93,6 +95,7 @@ interface GalaxyMapProps {
   onFleetToolWindowChange: (window: "fleet" | "scanner") => void;
   hotbarOrder: HotbarAction[];
   mineHotbarRequest: number;
+  laserHotbarRequest: number;
   zoomRequest: { sequence: number; direction: 1 | -1 } | null;
 }
 
@@ -177,6 +180,7 @@ export function GalaxyMap({
   miningStatus,
   miningStatusError,
   homePlanet,
+  gameSeason,
   discoveredGalaxyIds,
   surveyedGalaxyIds,
   explorationError,
@@ -198,12 +202,13 @@ export function GalaxyMap({
   onFleetToolWindowChange,
   hotbarOrder,
   mineHotbarRequest,
+  laserHotbarRequest,
   zoomRequest,
 }: GalaxyMapProps) {
   const galaxies = useMemo(
-    () => createGalaxies(homePlanet?.galaxyId ?? null, new Date(), true)
+    () => createGalaxies(homePlanet?.galaxyId ?? null, gameSeason, true)
       .map((galaxy) => ({ ...galaxy, ...getGalaxyChartPosition(galaxy.id) })),
-    [homePlanet?.galaxyId],
+    [homePlanet?.galaxyId, gameSeason],
   );
   const discoveredIds = useMemo(() => new Set(discoveredGalaxyIds), [discoveredGalaxyIds]);
   const surveyedIds = useMemo(() => new Set(surveyedGalaxyIds), [surveyedGalaxyIds]);
@@ -238,20 +243,22 @@ export function GalaxyMap({
   const [planetTypeFilter, setPlanetTypeFilter] = useState<GalaxyType | "all">("all");
   const [securityFilter, setSecurityFilter] = useState<PlanetSecurityTier | "all">("all");
   const [mapSearch, setMapSearch] = useState("");
-  const [farmingOpen, setFarmingOpen] = useState(false);
-  const farmingDrawerRef = useRef<HTMLElement | null>(null);
-  useOutsidePointerDown(farmingDrawerRef, farmingOpen, () => {
-    setFarmingOpen(false);
-  });
-  useEscapeWindow(farmingOpen, 30, () => {
-    setFarmingOpen(false);
-  });
-  const [miningData, setMiningData] = useState<{ key: string; location: MiningLocation; sampledAt: number } | null>(null);
+  const [miningData, setMiningData] = useState<MiningSnapshot | null>(null);
   const [miningError, setMiningError] = useState<string | null>(null);
   const [miningWorking, setMiningWorking] = useState(false);
+  const miningWorkingRef = useRef(false);
   const [miningRefresh, setMiningRefresh] = useState(0);
+  const [lastMiningTarget, setLastMiningTarget] = useState<{
+    shipId: string;
+    planetKey: string;
+    rockId: number;
+    ready: boolean;
+  } | null>(null);
   const selectedShip = ships.find((ship) => ship.id === selectedShipId) ?? ships[0];
   const [selectedGalaxy, setSelectedGalaxy] = useState<Galaxy | null>(null);
+  useEffect(() => {
+    setSelectedGalaxy((current) => current ? galaxies.find((galaxy) => galaxy.id === current.id) ?? current : null);
+  }, [galaxies]);
   const [sitePlanet, setSitePlanet] = useState<Planet | null>(null);
   const [lastGalaxyId, setLastGalaxyId] = useState<number | null>(null);
   const [lastPlanet, setLastPlanet] = useState<{ galaxyId: number; planetId: number } | null>(null);
@@ -350,14 +357,16 @@ export function GalaxyMap({
   const filteredPlanets = filterMapPlanets(visiblePlanets, oreFilter, planetTypeFilter, securityFilter, mapSearch);
   const miningShipId = selectedShip?.id;
   const miningKey = `${miningShipId ?? ""}:${selectedShip?.locationPlanetId ?? ""}:${selectedShip?.status ?? ""}`;
-  const miningLocation = miningData?.key === miningKey ? miningData.location : null;
   const siteShipAtPlanet = Boolean(sitePlanet && selectedGalaxy && selectedShip
     && selectedShip.locationGalaxyId === selectedGalaxy.id
     && selectedShip.locationPlanetNumber === sitePlanet.id
     && ["docked", "idle"].includes(selectedShip.status));
   const miningVisible = isActive && siteShipAtPlanet;
+  const currentMining = currentMiningSnapshot(miningData, miningKey, token, miningVisible);
+  const miningLocation = currentMining?.location ?? null;
   useEffect(() => {
     if (!miningVisible || !miningShipId) {
+      setMiningData(null);
       setMiningError(null);
       return;
     }
@@ -394,7 +403,7 @@ export function GalaxyMap({
         const status = await api.miningLocation(token, miningShipId);
         if (!cancelled) {
           lastMultiplier = status.miningCycle?.timeMultiplier;
-          setMiningData({ key: miningKey, location: status, sampledAt: performance.now() });
+          setMiningData({ key: miningKey, token, location: status, sampledAt: performance.now() });
           setMiningError(null);
         }
       } catch (error) {
@@ -442,7 +451,8 @@ export function GalaxyMap({
     };
   }, [miningVisible, miningShipId, miningKey, token, miningRefresh]);
   async function updateMining(action: "scan" | "select" | "stop", rockId?: number) {
-    if (!token || !miningShipId || miningWorking) return;
+    if (!token || !miningShipId || miningWorkingRef.current) return false;
+    miningWorkingRef.current = true;
     setMiningWorking(true);
     setMiningError(null);
     try {
@@ -450,11 +460,23 @@ export function GalaxyMap({
       else if (action === "stop") await api.stopMining(token, miningShipId);
       else if (rockId !== undefined) await api.selectMiningRock(token, miningShipId, rockId);
       else throw new Error("Choose a rock to mine.");
+      if (action === "stop") setMiningData(null);
+      if (action === "select" && rockId !== undefined && selectedShip && sitePlanet && selectedGalaxy) {
+        setLastMiningTarget({
+          shipId: selectedShip.id,
+          planetKey: `${selectedGalaxy.id}:${sitePlanet.id}`,
+          rockId,
+          ready: true,
+        });
+      }
       setMiningRefresh((current) => current + 1);
+      return true;
     } catch (error) {
       console.error("Mining action failed:", error);
       setMiningError(error instanceof Error ? error.message : "Unable to update mining.");
+      return false;
     } finally {
+      miningWorkingRef.current = false;
       setMiningWorking(false);
     }
   }
@@ -481,6 +503,16 @@ export function GalaxyMap({
   const [commandPlanet, setCommandPlanet] = useState<Planet | null>(null);
   const [commandGalaxy, setCommandGalaxy] = useState<Galaxy | null>(null);
   const [shipWindowOpen, setShipWindowOpen] = useState(false);
+  const [shipSlotTotal, setShipSlotTotal] = useState(4);
+  const SHIP_DOCK_SLOTS = 7;
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    const load = () => fleetApi.shipSlots(token).then((slots) => { if (!cancelled) setShipSlotTotal(slots.total); }).catch(() => undefined);
+    void load();
+    const timer = window.setInterval(load, 30000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [token, ships.length]);
   const [centerRequest, setCenterRequest] = useState<string | null>(null);
   const [commandWorking, setCommandWorking] = useState(false);
   const [commandError, setCommandError] = useState<string | null>(null);
@@ -577,12 +609,74 @@ export function GalaxyMap({
       }
     }
   }, [galaxies, homePlanet, minerals, selectedGalaxy, sitePlanet, visiblePlanets]);
+  const miningPlanetKey = selectedGalaxy && sitePlanet
+    ? `${selectedGalaxy.id}:${sitePlanet.id}`
+    : null;
+  const onFocusMiningRock = useCallback((rockId: number, atRock: boolean) => {
+    if (!selectedShip || !miningPlanetKey) return;
+    setLastMiningTarget((current) => (
+      current?.shipId === selectedShip.id
+        && current.planetKey === miningPlanetKey
+        && current.rockId === rockId
+        && current.ready === atRock
+        ? current
+        : { shipId: selectedShip.id, planetKey: miningPlanetKey, rockId, ready: atRock }
+    ));
+  }, [miningPlanetKey, selectedShip?.id]);
   const handledMineRequest = useRef(0);
   useEffect(() => {
     if (mineHotbarRequest <= handledMineRequest.current) return;
     handledMineRequest.current = mineHotbarRequest;
     focusMiningTarget();
   }, [focusMiningTarget, mineHotbarRequest]);
+  function toggleMiningLaser() {
+    if (!controlsEnabled) return;
+    if (!sitePlanet || !selectedGalaxy) {
+      focusMiningTarget();
+      setNotice("Open the selected ship's planet mining view to use its laser.");
+      return;
+    }
+    if (!siteShipAtPlanet || !selectedShip) {
+      setNotice("The selected ship must be docked at this planet to use its laser.");
+      return;
+    }
+    if (selectedShip.miningTool !== "laser_cutter") {
+      setNotice("Equip a laser cutter on the selected ship first.");
+      return;
+    }
+    if (!miningLocation) {
+      setNotice("Mining status is still loading for this planet.");
+      return;
+    }
+    if (miningWorkingRef.current) {
+      setNotice("A mining command is already in progress.");
+      return;
+    }
+    if (miningLocation.miningCycle) {
+      void updateMining("stop");
+      return;
+    }
+    const planetKey = `${selectedGalaxy.id}:${sitePlanet.id}`;
+    const selectedRock = lastMiningTarget?.shipId === selectedShip.id
+      && lastMiningTarget.planetKey === planetKey && lastMiningTarget.ready
+      ? miningLocation.rocks.find((rock) => rock.id === lastMiningTarget.rockId)
+      : undefined;
+    if (selectedRock?.canMine && selectedRock.oreRemaining > 0 && selectedRock.distanceKm <= 90_000) {
+      void updateMining("select", selectedRock.id);
+      return;
+    }
+    if (!miningLocation.scanned) setNotice("Scan this planet before starting its mining laser.");
+    else if (lastMiningTarget?.shipId === selectedShip.id
+      && lastMiningTarget.planetKey === planetKey && !lastMiningTarget.ready) {
+      setNotice("Fly the selected ship to the focused rock before activating its laser.");
+    } else setNotice("Focus a mineable rock with ore remaining before activating the laser.");
+  }
+  const handledLaserRequest = useRef(0);
+  useEffect(() => {
+    if (laserHotbarRequest <= handledLaserRequest.current) return;
+    handledLaserRequest.current = laserHotbarRequest;
+    if (controlsEnabled) toggleMiningLaser();
+  }, [controlsEnabled, laserHotbarRequest, toggleMiningLaser]);
   useEffect(() => {
     if (showGalaxyIndexRequest <= handledGalaxyIndexRequest.current) return;
     handledGalaxyIndexRequest.current = showGalaxyIndexRequest;
@@ -613,7 +707,11 @@ export function GalaxyMap({
     setSelectedGalaxy(galaxy);
     setSelectedPlanet(null);
     setSitePlanet(null);
-    setViewport(DEFAULT_MAP_VIEWPORT);
+    const target = createPlanets(galaxy, homePlanet, minerals).find((planet) =>
+      selectedShip?.locationGalaxyId === galaxy.id
+        ? planet.id === selectedShip.locationPlanetNumber
+        : planet.controlled);
+    setViewport(target ? centerMapOn(DEFAULT_MAP_VIEWPORT, target.x, target.y, 2, 50) : DEFAULT_MAP_VIEWPORT);
     setNotice(`${galaxy.name} navigation map opened`);
   }
 
@@ -712,6 +810,7 @@ export function GalaxyMap({
     else if (action === "scanner") onFleetToolWindowChange("scanner");
     else if (action === "ship" && ships[0]) onSelectShip(ships[0].id);
     else if (action === "mine") focusMiningTarget();
+    else if (action === "laser") toggleMiningLaser();
     else if (action === "inventory") onInventory();
   }
 
@@ -745,10 +844,7 @@ export function GalaxyMap({
           onWheel={(event) => event.stopPropagation()}
         >
           <header className="galaxy-map__inventory-header">
-            <div>
-              <span>COMMAND INVENTORY / 01</span>
-              <h2>Inventory</h2>
-            </div>
+            <h2>Inventory</h2>
             <button type="button" className="inventory-panel__close" aria-label="Close inventory" onClick={onInventory}>×</button>
           </header>
           <InventoryPanel />
@@ -770,28 +866,6 @@ export function GalaxyMap({
           aria-current={sitePlanet && !selectedPlanet ? "page" : undefined}
           onClick={() => navigateToPlanet(true)}>Mines</button>
       </nav>
-
-      <aside ref={farmingDrawerRef} className={`mining-drawer${farmingOpen ? " mining-drawer--open" : ""}`} aria-label="Planet activities">
-        <button
-          type="button"
-          className="mining-drawer__tab mining-drawer__tab--farming"
-          aria-expanded={farmingOpen}
-          aria-controls="farming-drawer-content"
-          onClick={() => setFarmingOpen((open) => !open)}
-        >
-          {farmingOpen ? "‹" : "›"} Farming
-        </button>
-        <div id="farming-drawer-content" className="mining-drawer__content" hidden={!farmingOpen}>
-          <h2>Planet farming</h2>
-          {sitePlanet || selectedPlanet ? (
-            <p>Viewing {(sitePlanet ?? selectedPlanet)?.name} · {selectedGalaxy?.name}</p>
-          ) : selectedShip && selectedShip.locationPlanetId && ["docked", "idle"].includes(selectedShip.status) ? (
-            <p>{selectedShip.name} · {selectedShip.location}</p>
-          ) : <p>Select a planet or a ship at a planet to view its future farming area.</p>}
-          <h3>Farming placeholder</h3>
-          <p>Planetary farming, crops, workers, and seasonal effects are planned. No farming is active yet.</p>
-        </div>
-      </aside>
 
       {!sitePlanet && (
         <MapResults
@@ -875,21 +949,25 @@ export function GalaxyMap({
 
       {sitePlanet && selectedGalaxy ? (
         <PlanetMiningView
-          key={`${selectedGalaxy?.id}:${sitePlanet.id}`}
+          key={`${selectedGalaxy.id}:${sitePlanet.id}:${selectedShip?.id ?? ""}`}
           planet={sitePlanet}
           galaxyId={selectedGalaxy.id}
+          galaxyName={selectedGalaxy.name}
+          galaxyType={selectedGalaxy.type}
+          systemPlanets={visiblePlanets}
           ship={selectedShip}
           shipAtPlanet={siteShipAtPlanet}
           departing={departing?.shipId === selectedShip?.id && departing?.planetId === sitePlanet.id}
           location={siteShipAtPlanet ? miningLocation : null}
-          sampledAt={miningData?.sampledAt}
+          sampledAt={currentMining?.sampledAt}
           error={siteShipAtPlanet ? miningError : null}
           working={miningWorking}
           controlsEnabled={controlsEnabled}
           onScan={() => void updateMining("scan")}
+          onFocusRock={onFocusMiningRock}
           onMine={(rockId) => void updateMining("select", rockId)}
-          onStop={() => void updateMining("stop")}
-          onOperations={() => setSelectedPlanet(sitePlanet)}
+          onStop={() => updateMining("stop")}
+          onOperations={setSelectedPlanet}
         />
       ) : <div
         className={`galaxy-map__planets${selectedGalaxy ? "" : " galaxy-map__planets--systems"}${viewport.zoom >= (selectedGalaxy ? 1.5 : 3) ? " galaxy-map__planets--labels" : ""}`}
@@ -985,6 +1063,14 @@ export function GalaxyMap({
         </div>;
       })()}
 
+      {((commandPlanet && selectedGalaxy) || (commandGalaxy && !selectedGalaxy)) && !sitePlanet && (() => {
+        const target = commandGalaxy ?? commandPlanet!;
+        const origin = selectedShip
+          ? getShipMapRoute(selectedShip, selectedGalaxy?.id ?? null, galaxies, visiblePlanets)
+          : null;
+        return <TravelPlan ship={selectedShip} from={origin && !origin.movement ? origin.from : null} to={target} destination={target.name} />;
+      })()}
+
       {!sitePlanet && <div className="galaxy-map__legend">
         {selectedGalaxy && <span>Ambient traffic is decorative, not player locations.</span>}
         {!selectedGalaxy && <span><i className="legend-dot weather-dot--unknown" /> unexplored signal</span>}
@@ -1037,50 +1123,66 @@ export function GalaxyMap({
         <ShipWindow ship={selectedShip} token={token} onFleetUpdated={onFleetUpdated} isActive={isActive} onClose={() => setShipWindowOpen(false)} onLocate={() => locateShip(selectedShip)} />
       )}
 
-      <div className="ship-dock">
-        <div className="ship-dock__heading"><span>Your fleet</span><span>{ships.length} vessels</span></div>
-        <div className="ship-dock__ships">
-          {ships.slice(0, 4).map((ship) => (
-            <button key={ship.id} className={selectedShipId === ship.id ? "ship-card ship-card--selected" : "ship-card"}             onClick={() => {
-                          onSelectShip(ship.id);
-              locateShip(ship);
-                          setShipWindowOpen((open) => !(open && selectedShipId === ship.id));
-                        }}>
-              <span className="ship-card__icon">{ship.status === "combat" ? "!" : "+"}</span>
-              <span><strong>{ship.name}</strong><small>{ship.status} / {ship.location}{ship.status === "moving" && !ship.movement ? " · route display unavailable" : ""}</small>
-                {ship.status === "moving" && ship.movement && <small><TravelEta movement={ship.movement} isActive={isActive} />{ship.speedRating != null ? ` · Engine ${ship.speedRating}` : ""}</small>}
-                <ShipFuelBar ship={ship} isActive={isActive} />
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
       {commandDeckHost && createPortal(
-        <div className="galaxy-command-bar__actions" aria-label="Command hotkeys">
-          {hotbarOrder.map((action) => {
-            const item = HOTBAR_ITEMS.find(({ id }) => id === action);
-            if (!item) return null;
-            const isFleetWindow = action === "fleet" && fleetToolWindow === "fleet";
-            const isScannerWindow = action === "scanner" && fleetToolWindow === "scanner";
-            const isInventoryOpen = action === "inventory" && inventoryOpen;
-            return (
-              <button
-                key={action}
-                type="button"
-                data-window-trigger={action === "fleet" || action === "scanner" ? "fleet-tools" : undefined}
-                className={isFleetWindow || isScannerWindow || isInventoryOpen ? "galaxy-command-bar__button--active" : ""}
-                aria-expanded={action === "fleet" ? fleetToolWindow === "fleet"
-                  : action === "scanner" ? fleetToolWindow === "scanner"
-                    : action === "inventory" ? inventoryOpen : undefined}
-                aria-controls={action === "inventory" ? "inventory-side-panel"
-                  : action === "fleet" || action === "scanner" ? "fleet-tool-window" : undefined}
-                aria-keyshortcuts={hotkeys[item.shortcut]}
-                onClick={() => handleHotbarAction(action)}
-              >
-                <kbd>{hotkeys[item.shortcut]}</kbd> {item.label}
-              </button>
-            );
-          })}
+        <div className="galaxy-hud-dock">
+          <div className="ship-dock">
+            <div className="ship-dock__heading"><span>Your fleet</span><span>{ships.length}/{shipSlotTotal}</span></div>
+            <div className="ship-dock__ships">
+              {ships.slice(0, shipSlotTotal).map((ship) => (
+                <button key={ship.id} className={selectedShipId === ship.id ? "ship-card ship-card--selected" : "ship-card"} onClick={() => {
+                  onSelectShip(ship.id);
+                  locateShip(ship);
+                  setShipWindowOpen((open) => !(open && selectedShipId === ship.id));
+                }}>
+                  <span className="ship-card__icon">{ship.status === "combat" ? "!" : "+"}</span>
+                  <span><strong>{ship.name}</strong><small>{ship.status} / {ship.location}{ship.status === "moving" && !ship.movement ? " · route display unavailable" : ""}</small>
+                    {ship.status === "moving" && ship.movement && <small><TravelEta movement={ship.movement} isActive={isActive} />{ship.speedRating != null ? ` · Engine ${ship.speedRating}` : ""}</small>}
+                    <ShipFuelBar ship={ship} isActive={isActive} />
+                  </span>
+                </button>
+              ))}
+              {Array.from({ length: Math.max(0, shipSlotTotal - ships.length) }, (_, index) => (
+                <div key={`empty-${index}`} className="ship-card ship-card--empty" aria-label="Empty ship slot">
+                  <span className="ship-card__icon">+</span><span><strong>Empty slot</strong><small>Build a ship</small></span>
+                </div>
+              ))}
+              {Array.from({ length: Math.max(0, SHIP_DOCK_SLOTS - Math.max(shipSlotTotal, ships.length)) }, (_, index) => (
+                <div key={`locked-${index}`} className="ship-card ship-card--locked" aria-label="Locked ship slot">
+                  <span className="ship-card__icon">🔒</span><span><strong>Locked</strong><small>Research Shipyard Berths</small></span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="galaxy-command-bar__actions" aria-label="Command hotkeys">
+            {hotbarOrder.map((action) => {
+              const item = HOTBAR_ITEMS.find(({ id }) => id === action);
+              if (!item) return null;
+              const isFleetWindow = action === "fleet" && fleetToolWindow === "fleet";
+              const isScannerWindow = action === "scanner" && fleetToolWindow === "scanner";
+              const isInventoryOpen = action === "inventory" && inventoryOpen;
+              const isLaserActive = action === "laser" && Boolean(
+                miningVisible && selectedShip?.miningTool === "laser_cutter" && miningLocation?.miningCycle,
+              );
+              return (
+                <button
+                  key={action}
+                  type="button"
+                  data-window-trigger={action === "fleet" || action === "scanner" ? "fleet-tools" : undefined}
+                  className={isFleetWindow || isScannerWindow || isInventoryOpen || isLaserActive ? "galaxy-command-bar__button--active" : ""}
+                  aria-expanded={action === "fleet" ? fleetToolWindow === "fleet"
+                    : action === "scanner" ? fleetToolWindow === "scanner"
+                      : action === "inventory" ? inventoryOpen : undefined}
+                  aria-pressed={action === "laser" ? isLaserActive : undefined}
+                  aria-controls={action === "inventory" ? "inventory-side-panel"
+                    : action === "fleet" || action === "scanner" ? "fleet-tool-window" : undefined}
+                  aria-keyshortcuts={hotkeys[item.shortcut]}
+                  onClick={() => handleHotbarAction(action)}
+                >
+                  <kbd>{hotkeys[item.shortcut]}</kbd> {isLaserActive ? "Stop laser" : item.label}
+                </button>
+              );
+            })}
+          </div>
         </div>,
         commandDeckHost,
       )}

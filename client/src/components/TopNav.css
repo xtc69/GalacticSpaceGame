@@ -7,19 +7,6 @@
   background: var(--panel-bg);
   border-bottom: 1px solid var(--border);
 }
-.topnav__logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  color: #01040a;
-  font-size: 18px;
-}
-
 .topnav__brand-name {
   margin-left: 8px;
   font-size: 14px;
@@ -41,7 +28,8 @@
   outline-offset: 3px;
 }
 
-.topnav__brand:hover .topnav__logo {
+.topnav__brand:hover .topnav__logo,
+.topnav__brand--active .topnav__logo {
   box-shadow: 0 0 14px rgba(115, 211, 208, .45);
 }
 
@@ -72,6 +60,13 @@
 
 .topnav__status {
   display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.topnav__status-bar {
+  display: flex;
+  min-width: 0;
   align-items: center;
   gap: 10px;
 }
@@ -122,6 +117,13 @@
 
 .topnav__simulation-item--uptime {
   min-width: 84px;
+}
+
+.topnav__arrival-alarm {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  margin-left: auto;
 }
 
 .topnav__simulation-speed select {
@@ -221,8 +223,11 @@
     gap: 6px;
   }
 
-  .topnav__simulation {
+  .topnav__status-bar {
     order: 2;
+  }
+
+  .topnav__simulation {
     gap: 8px;
     padding: 5px 7px;
   }
@@ -375,28 +380,44 @@
   white-space: nowrap;
 }
 
-.topnav--sidebar .topnav__simulation {
+.topnav--sidebar .topnav__status-bar {
   position: fixed;
-  top: auto;
-  bottom: 0;
+  top: 0;
   right: 0;
   left: 68px;
   z-index: 12;
   display: flex;
   align-items: center;
-  gap: 10px;
-  width: auto;
   height: 40px;
-  max-height: 40px;
-  margin: 0;
+  gap: 0;
+  border-bottom: 1px solid rgba(115, 211, 208, .3);
+  background: linear-gradient(180deg, rgba(11, 26, 32, .98), rgba(7, 19, 29, .96));
+  box-shadow: 0 5px 18px rgba(0, 0, 0, .24);
+}
+
+.topnav--sidebar .topnav__simulation {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  gap: 10px;
   padding: 5px 12px;
   overflow-x: auto;
   overflow-y: hidden;
+  scrollbar-width: none;
   border: 0;
-  border-bottom: 1px solid rgba(91, 157, 182, .38);
   border-radius: 0;
-  background: linear-gradient(180deg, #0b1a20, #07131d);
+  background: transparent;
   white-space: nowrap;
+}
+.topnav--sidebar .topnav__simulation::-webkit-scrollbar { display: none; }
+.topnav--sidebar .topnav__simulation:focus-visible { outline: 1px solid #73d3d0; outline-offset: -2px; }
+
+.topnav--sidebar .topnav__arrival-alarm {
+  align-self: stretch;
+  align-items: stretch;
+  margin-left: 0;
+  border-left: 1px solid rgba(115, 211, 208, .3);
 }
 
 .topnav__inventory {
@@ -576,14 +597,56 @@
     gap: 6px;
   }
 
-  .topnav--sidebar .topnav__simulation {
-    top: auto;
-    bottom: 0;
-    right: 0;
+  .topnav--sidebar .topnav__status-bar {
     left: 58px;
+    order: initial;
+  }
+
+  .topnav--sidebar .topnav__simulation {
     gap: 6px;
-    height: 40px;
-    max-height: 40px;
     padding: 4px 8px;
   }
+}
+
+.topnav__admin-speed {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100vw - 160px);
+  padding: 3px 8px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(242, 196, 119, .55);
+  border-top: 0;
+  background: rgba(7, 19, 29, .94);
+  font: 9px ui-monospace, monospace;
+  white-space: nowrap;
+}
+
+.topnav__admin-speed > span { margin-right: 4px; color: #f2c477; }
+.topnav__admin-speed button {
+  padding: 3px 7px;
+  border: 1px solid rgba(115, 211, 208, .4);
+  background: rgba(115, 211, 208, .08);
+  color: #cde9e6;
+  cursor: pointer;
+  font: inherit;
+}
+.topnav__admin-speed button:disabled { opacity: .55; cursor: wait; }
+.topnav__admin-speed .topnav__admin-speed--active { border-color: #f2c477; background: rgba(242, 196, 119, .25); color: #fff; }
+.topnav__admin-speed em { color: #8fa9ad; font-style: normal; }
+.topnav__admin-speed small { color: #f0a39c; }
+
+.topnav--sidebar .topnav__admin-speed {
+  position: static;
+  left: auto;
+  flex: 0 0 auto;
+  max-width: none;
+  padding: 0 4px;
+  transform: none;
+  border: 0;
+  background: transparent;
 }

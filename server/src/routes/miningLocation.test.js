@@ -16,6 +16,7 @@ test("local contacts use the authenticated ship's planet and omit unrelated loca
   const queries = [];
   let scanned = false;
   let target = null;
+  let targetOwner = null;
   const ships = {
     home: { id: "home", status: "docked", locationName: "Planet 01", planetId: 12, planet_id: 12, resource: "Titanium", ore_reserve: 100, mining_tool: "laser_cutter", miningTool: "laser_cutter", planetName: "Planet 01", galaxyName: "Home" },
     traveling: { status: "moving", locationName: "Planet 01", planetId: 12 },
@@ -66,14 +67,27 @@ test("local contacts use the authenticated ship's planet and omit unrelated loca
           { id: 12, slotIndex: 2, resource: "Titanium", distanceLy: 30, oreRemaining: 5, selected: 0, cycleElapsedMicroseconds: null },
         ]];
       }
+      if (sql.includes("SELECT player_id FROM player_mining_targets WHERE rock_id")) {
+        return [target === values[0] ? [{ player_id: targetOwner }] : []];
+      }
+      if (sql.includes("SELECT player_id FROM player_mining_targets WHERE player_id")) {
+        return [targetOwner === values[0] ? [{ player_id: targetOwner }] : []];
+      }
       if (sql.includes("INSERT INTO planet_mining")) return [{ affectedRows: 1 }];
       if (sql.includes("INSERT INTO player_mining_targets")) {
+        targetOwner = values[0];
         target = values[2];
+        return [{ affectedRows: 1 }];
+      }
+      if (sql.includes("UPDATE player_mining_targets SET ship_id")) {
+        targetOwner = values[2];
+        target = values[1];
         return [{ affectedRows: 1 }];
       }
       if (sql.includes("SELECT id FROM ships")) return [values[0] === "home" && values[1] === "player" ? [{ id: "home" }] : []];
       if (sql.includes("DELETE FROM player_mining_targets")) {
         target = null;
+        targetOwner = null;
         return [{ affectedRows: 1 }];
       }
       throw new Error(`Unexpected query: ${sql}`);
@@ -120,8 +134,13 @@ test("local contacts use the authenticated ship's planet and omit unrelated loca
   const scannedStatus = await (await fetch(`${base}/home`, { headers })).json();
   assert.equal(scannedStatus.scanned, true);
   assert.deepEqual(scannedStatus.miningCycle, {
-    rockId: 10, elapsedGameSeconds: 3.5, cycleSeconds: 10, timeMultiplier: 1,
+    rockId: 10, elapsedGameSeconds: 3.5, cycleSeconds: 45, laserLevel: 1, timeMultiplier: 1,
   });
+  targetOwner = "another-player";
+  const occupied = await choose(10);
+  assert.equal(occupied.status, 409);
+  assert.deepEqual(await occupied.json(), { error: "This rock is currently unavailable" });
+  targetOwner = "player";
   assert.deepEqual(scannedStatus.rocks, [{
     id: 10, fieldId: 2, fieldSlot: 1, resource: "Titanium", distanceKm: 20000, oreRemaining: 10, selected: true, canMine: true,
   }, {

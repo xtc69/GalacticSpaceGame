@@ -22,7 +22,7 @@ export function GalaxyOverviewDock({
   const [expanded, setExpanded] = useState(true);
   const latestEvent = combatEvents[0];
   const galaxies = useMemo(
-    () => createGalaxies(homePlanet?.galaxyId ?? null, new Date(), isAdmin),
+    () => createGalaxies(homePlanet?.galaxyId ?? null, null, isAdmin),
     [homePlanet?.galaxyId, isAdmin],
   );
   const visibleGalaxies = useMemo(

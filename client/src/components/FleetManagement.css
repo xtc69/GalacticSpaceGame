@@ -751,17 +751,80 @@
 }
 
 .fleet-management--window .fleet-management__panel {
-  padding: 8px;
-  gap: 6px;
+  padding: 6px;
+  gap: 4px;
 }
 
 .fleet-management--window .fleet-management__ship-compact {
   min-height: 0;
-  padding: 6px;
+  padding: 4px;
+}
+
+.fleet-management--window .fleet-management__ship-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-management--window .fleet-management__action-btn,
+.fleet-management--window .fleet-management__scan-btn,
+.fleet-management--window .fleet-management__deploy-btn,
+.fleet-management--window .fleet-management__build-btn {
+  min-height: 28px;
+  padding: 4px 6px;
+  font-size: 10px;
+}
+
+.fleet-management--window .fleet-management__input-compact {
+  min-height: 28px;
+  padding: 4px 6px;
+  font-size: 11px;
 }
 
 .fleet-management--window .fleet-management__targets-compact {
-  max-height: 140px;
+  max-height: 100px;
+}
+
+.fleet-management--window-fleet .fleet-management__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    "left center"
+    "left right";
+  gap: 4px;
+  overflow: hidden;
+  padding: 4px;
+}
+
+.fleet-management--window-fleet .fleet-management__left {
+  grid-area: left;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.fleet-management--window-fleet .fleet-management__left > :first-child {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.fleet-management--window-fleet .fleet-management__left > :last-child {
+  flex: 0 0 auto;
+}
+
+.fleet-management--window-fleet .fleet-management__center {
+  grid-area: center;
+}
+
+.fleet-management--window-fleet .fleet-management__right {
+  grid-area: right;
+}
+
+.fleet-management--window-fleet .fleet-management__center,
+.fleet-management--window-fleet .fleet-management__right {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .fleet-management--window-fleet .fleet-management__scanner-panel {

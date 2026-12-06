@@ -4,37 +4,34 @@ import {
   createGalaxies,
   getGalaxyChartPosition,
   getGalaxyWeather,
-  getGalaxySeason,
-  getNextGalaxySeasonStart,
   getWeatherColor,
   systemHasMineral,
   GALAXY_COUNT,
 } from "../src/components/galaxyData.ts";
+import { getGameDay, getGameSeason } from "../src/components/gameCalendar.ts";
 import { systemPosition } from "../../server/src/services/mapLayout.js";
 import { mapPosition } from "../src/components/mapViewport.ts";
 
-test("real-world seasons change on calendar boundaries, including the year rollover", () => {
+test("game days last 15 minutes and seasons cycle every 30 days", () => {
+  const day = 15 * 60 * 1000;
   const cases = [
-    [new Date(2026, 1, 28, 23, 59), "Winter", new Date(2026, 2, 1), "Spring"],
-    [new Date(2026, 2, 1), "Spring", new Date(2026, 5, 1), "Summer"],
-    [new Date(2026, 4, 31, 23, 59), "Spring", new Date(2026, 5, 1), "Summer"],
-    [new Date(2026, 5, 1), "Summer", new Date(2026, 8, 1), "Autumn"],
-    [new Date(2026, 7, 31, 23, 59), "Summer", new Date(2026, 8, 1), "Autumn"],
-    [new Date(2026, 8, 1), "Autumn", new Date(2026, 11, 1), "Winter"],
-    [new Date(2026, 10, 30, 23, 59), "Autumn", new Date(2026, 11, 1), "Winter"],
-    [new Date(2026, 11, 1), "Winter", new Date(2027, 2, 1), "Spring"],
-    [new Date(2026, 11, 31), "Winter", new Date(2027, 2, 1), "Spring"],
-    [new Date(2028, 1, 29), "Winter", new Date(2028, 2, 1), "Spring"],
+    [0, 1, "Spring"],
+    [day - 1, 1, "Spring"],
+    [day, 2, "Spring"],
+    [30 * day - 1, 30, "Spring"],
+    [30 * day, 31, "Summer"],
+    [60 * day, 61, "Fall"],
+    [90 * day, 91, "Winter"],
+    [120 * day, 121, "Spring"],
   ];
-  for (const [date, current, nextDate, next] of cases) {
-    assert.equal(getGalaxySeason(date), current);
-    assert.equal(getNextGalaxySeasonStart(date).getTime(), nextDate.getTime());
-    assert.equal(getGalaxySeason(nextDate), next);
+  for (const [elapsed, expectedDay, season] of cases) {
+    assert.equal(getGameDay(elapsed), expectedDay);
+    assert.equal(getGameSeason(elapsed), season);
   }
 });
 
 test("the full chart contains the expanded universe", () => {
-  const galaxies = createGalaxies(3, new Date("2026-07-01"), true);
+  const galaxies = createGalaxies(3, "Summer", true);
   assert.equal(galaxies.length, 4800);
   assert.equal(new Set(galaxies.map((galaxy) => galaxy.id)).size, 4800);
   assert.equal(galaxies.find((galaxy) => galaxy.id === 3)?.controlled, true);
@@ -84,12 +81,17 @@ test("weather colors cover every seasonal system and planet weather", () => {
   assert.equal(getWeatherColor("Ashfall"), "dust");
   assert.equal(getWeatherColor("Blizzards"), "cold");
   assert.equal(getWeatherColor("Cyclone bands"), "storm");
-  for (const season of ["Spring", "Summer", "Autumn", "Winter"]) {
+  for (const season of ["Spring", "Summer", "Fall", "Winter"]) {
     for (let id = 1; id <= 1200; id++) {
       assert.ok(getWeatherColor(getGalaxyWeather(id, season)));
     }
   }
   assert.throws(() => getWeatherColor("unknown weather"), RangeError);
+  const unknown = createGalaxies(1, null)[0];
+  assert.equal(unknown.season, null);
+  assert.equal(getWeatherColor(unknown.weather), "unknown");
+  const summer = createGalaxies(1, "Summer")[0];
+  assert.equal(summer.weather, getGalaxyWeather(1, "Summer"));
 });
 
 test("ore filtering finds minerals within a system without matching absent minerals", () => {

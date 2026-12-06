@@ -48,6 +48,24 @@ shell.
    in `client/.env` to use the proxy; setting it to an absolute URL bypasses the
    proxy and requires the server to allow the Vite origin.
 
+### Playing from another PC on your local network
+
+Build the client with `VITE_API_URL` unset or empty, and start the server as
+described above. Find the host's IPv4 address with `ipconfig`, then open
+`http://<host-ip>:4000/` on the other PC. Both PCs must be on the same trusted
+network; allow TCP port 4000 through the host's firewall if needed. The
+same-origin client uses that address for the API and live updates. Do not
+expose this HTTP setup to the public internet: login credentials are not
+encrypted. For public access, use a reachable HTTPS address instead.
+
+## Account registration
+
+New accounts require an email address but can play immediately without
+confirming it. SMTP is not required for registration, and no account email is
+sent. Existing accounts, including those previously awaiting confirmation, can
+log in. Email addresses are not verified; SMTP settings are still needed for
+emailed reports.
+
 ## Windows desktop app
 
 The desktop app is an Electron shell around the same web app served by the Node
@@ -74,6 +92,8 @@ with HS256 (HMAC-SHA-256) using `JWT_SECRET` (at least 32 bytes; use a
 cryptographically random value). Passwords are never stored in cookies or
 browser storage. The remember-login cookie is marked Secure in production, so
 public deployments must use HTTPS.
+The login screen also links to the game's Discord community; it does not use
+Discord for authentication.
 `CLIENT_ORIGIN` accepts a comma-separated list of browser origins; same-origin
 connections are also supported. Configure it for cross-origin deployments. The
 server refuses to start without a sufficiently long `JWT_SECRET`.
@@ -91,13 +111,13 @@ database transaction commits. Random demo combat events and local-only hazard
 damage are disabled; PvP engagements are not automatically simulated.
 The status bar shows the server process start date, unique authenticated accounts
 currently connected (multiple tabs count once), the server clock, server day,
-and the real-world season and next season start. Admins can also change the
-game-time scale there. Seasons follow the Northern Hemisphere meteorological
-calendar: spring starts March 1, summer June 1, autumn September 1, and winter
-December 1. They use each viewer's local calendar and do not depend on game
-speed; they are not yet authoritative shared game state or farming mechanics.
-Day 1 in the server uptime counter begins when the server process starts; the
-displayed server clock is shown in the viewer's local time zone.
+and game season. A server day lasts 15 game minutes; seasons last 30 server days
+and cycle through Spring, Summer, Fall, and Winter. The shared calendar starts at
+Day 1 in Spring when the server process starts or the world is reset, and is not
+preserved across restarts. At the default 3× speed, a day takes 5 real minutes
+and a season takes 2.5 real hours; changing game speed changes both rates.
+System weather follows the shared season but has no farming mechanics yet.
+The displayed server clock is shown in the viewer's local time zone.
 
 The default configuration advances three game seconds per real second:
 `GAME_TICK_INTERVAL_MS=1000` and `GAME_TIME_MULTIPLIER=3`. Admins can change
@@ -159,7 +179,9 @@ exploration scans still work. Other field locations are not yet tracked. Planet 
 remain in the planet operations window. Selecting a revealed planet opens a
 command wheel with **Warp**, **Slow**, **Stop**, and **Details**. Details opens
 the resizable operations popup with system and planet levels, security tier,
-weather, mineral rarity, reserve, and build capacity. Warp uses one fuel per
+weather, mineral rarity, reserve, and build capacity. Its sections can be
+selected separately; scroll or use the arrow keys to reach content that does
+not fit in the window. Warp uses one fuel per
 map-distance unit, rounded up; Slow takes twice as long and uses half the fuel,
 rounded up. Ships must have enough fuel for the whole trip. Fuel is consumed
 as travel progresses; Stop cancels the trip and immediately returns the ship to
@@ -175,8 +197,9 @@ while viewing the map, the planet view opens automatically. Departing the
 planet returns to the appropriate chart to follow the ship. At the ship's
 planet, scan for ore and select a colored circle or a rock in the list to
 inspect it. Fly to the rock before starting the laser cutter. Circle colors
-identify the mineral type and the scanned-rock list shows a color key. Rock
-positions are illustrative; distances and remaining ore come from
+identify the mineral type and the scanned-rock list shows a color key. The mining
+overview's **Planets** tab opens the selected planet's operations window without
+moving the ship. Rock positions are illustrative; distances and remaining ore come from
 the server. Planet and rock markers gently pulse as a client-only visual effect;
 their positions and travel calculations do not change. The effect is disabled
 when reduced motion is requested. If a planet was scanned before the field expansion, use **Rescan for
@@ -192,7 +215,7 @@ deterministically and stored on the server. Existing generic planet names are
 updated on server startup along with tracked ship locations and active
 destinations; custom names are preserved.
 When a ship starts traveling, arrival details show its live ETA and estimated
-local arrival time. The bottom-left clock can set an alarm for confirmed arrival
+local arrival time. The clock in the top status bar can set an alarm for confirmed arrival
 or an advance warning; alarms follow game-speed changes and are saved in the
 current tab across reloads. Keep that tab open for in-game alerts and, if browser
 permission is granted, notifications. Advance warnings use an estimated ETA.
@@ -218,8 +241,6 @@ reorder the hotbar. The Inventory window shows only the account item storage
 grid; resource balances are available in the Wallet. While open, inventory
 refreshes after account and fleet updates, with frequent events coalesced to
 reduce requests.
-The left-side **Farming** tab is a placeholder for the viewed planet or selected
-ship's planet. Crops, farming workers, and seasonal effects are not implemented.
 Click outside most open game windows or drawers to dismiss them; inventory
 remains open so equipment can be moved between windows.
 The **Research Tree** has Economy, Fleet, and NPC & Alliance branches, with

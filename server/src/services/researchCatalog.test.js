@@ -30,6 +30,6 @@ test("initial profile takes approximately two years to reach 80% of available le
     .sort((a, b) => a.durationSeconds - b.durationSeconds)
     .slice(0, Math.ceil(available.length * 0.8));
   const days = firstEightyPercent.reduce((sum, level) => sum + level.durationSeconds, 0) / 86400;
-  assert.equal(firstEightyPercent.length, 63);
-  assert.equal(days, 658);
+  assert.equal(firstEightyPercent.length, 68);
+  assert.equal(days, 646.5);
 });

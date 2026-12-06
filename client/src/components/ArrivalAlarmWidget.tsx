@@ -43,6 +43,10 @@ export function ArrivalAlarmWidget({ playerId, ships, fleetLoaded }: { playerId:
   const movingShips = ships.filter((ship) => ship.status === "moving" && ship.movement);
   const detailsShip = movingShips.find((ship) => ship.id === detailsShipId);
   const movement = detailsShip?.movement;
+  const clockTime = new Date(now.wall).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const alarmState = alarms.some((alarm) => alarm.state === "ringing")
+    ? " · Alarm!" : alarms.some((alarm) => alarm.state === "armed") ? " · Armed" : "";
+  useEscapeWindow(expanded, 54, () => setExpanded(false));
   useEscapeWindow(detailsShipId !== null, 55, () => setDetailsShipId(null));
 
   useEffect(() => {
@@ -135,7 +139,7 @@ export function ArrivalAlarmWidget({ playerId, ships, fleetLoaded }: { playerId:
 
   return <>
     <aside className="arrival-clock" aria-label="Arrival alarm clock">
-      {expanded && <section className="arrival-clock__panel">
+      {expanded && <section id="arrival-alarm-panel" className="arrival-clock__panel">
         <header><strong>Arrival alarms</strong><button type="button" aria-label="Close alarm clock" onClick={() => setExpanded(false)}>×</button></header>
         <p>Keep this game tab open for alarms. Times are estimates until the server confirms arrival.</p>
         {ships.some((ship) => ship.status === "moving" && (!ship.movement || !Number.isInteger(ship.movement.id)))
@@ -156,9 +160,8 @@ export function ArrivalAlarmWidget({ playerId, ships, fleetLoaded }: { playerId:
         </div>)}
         {(storageError || notificationError) && <p role="alert">{storageError ?? notificationError}</p>}
       </section>}
-      <button type="button" className="arrival-clock__toggle" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-        <span aria-hidden="true">◷</span> {new Date(now.wall).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-        {alarms.some((alarm) => alarm.state === "ringing") ? " · Alarm!" : alarms.some((alarm) => alarm.state === "armed") ? " · Armed" : ""}
+      <button type="button" className="arrival-clock__toggle" aria-label={`Arrival alarms, ${clockTime}${alarmState}`} aria-expanded={expanded} aria-controls="arrival-alarm-panel" onClick={() => setExpanded((open) => !open)}>
+        <span aria-hidden="true">◷</span> {clockTime}{alarmState}
       </button>
       <span className="arrival-clock__live" role="status">{alarms.filter((alarm) => alarm.state === "ringing").map((alarm) => `${alarm.shipName}: arrival alarm`).join(". ")}</span>
     </aside>

@@ -16,7 +16,33 @@ const RESEARCH_SKILLS = [
   { id: "npc_diplomacy", name: "NPC Diplomacy", branch: "NPC & Alliance" },
   { id: "alliance_logistics", name: "Alliance Logistics", branch: "NPC & Alliance" },
   { id: "npc_intelligence", name: "Intelligence Network", branch: "NPC & Alliance" },
+  {
+    id: "shipyard_berths",
+    name: "Shipyard Berths",
+    branch: "Shipbuilding",
+    availableLevels: 3,
+    balance: [
+      { durationSeconds: 12 * 3600, credits: 5000, titanium: 200 },
+      { durationSeconds: 2 * 86400, credits: 20000, titanium: 800 },
+      { durationSeconds: 5 * 86400, credits: 60000, titanium: 2500 },
+    ],
+  },
+  {
+    id: "drydock",
+    name: "Drydock Efficiency",
+    branch: "Shipbuilding",
+    requires: "shipyard_berths",
+    availableLevels: 3,
+    balance: [
+      { durationSeconds: 86400, credits: 8000, titanium: 300 },
+      { durationSeconds: 3 * 86400, credits: 25000, titanium: 1000 },
+      { durationSeconds: 7 * 86400, credits: 80000, titanium: 3000 },
+    ],
+  },
 ];
+
+export const SHIP_BERTH_RESEARCH_IDS = ["shipyard_berths", "shipyard_berths_2", "shipyard_berths_3"];
+export const DRYDOCK_RESEARCH_IDS = ["drydock", "drydock_2", "drydock_3"];
 
 const LEVEL_NAMES = ["I", "II", "III", "IV", "V"];
 const LEVEL_BALANCE = [
@@ -43,7 +69,7 @@ export const RESEARCH_DEFINITIONS = RESEARCH_SKILLS.flatMap((skill) =>
       skillName: skill.name,
       level,
       available: level <= (skill.availableLevels ?? LEVEL_NAMES.length),
-      ...LEVEL_BALANCE[index],
+      ...(skill.balance?.[index] ?? LEVEL_BALANCE[index]),
     };
   }),
 );

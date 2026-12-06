@@ -17,13 +17,15 @@ test("scan, shared targeting, and extraction use the same persistent planet rese
       `CREATE TEMPORARY TABLE galaxies (id INT PRIMARY KEY, name VARCHAR(32))`,
       `CREATE TEMPORARY TABLE planets (id INT PRIMARY KEY, galaxy_id INT, planet_number INT, name VARCHAR(40), resource VARCHAR(32), ore_reserve BIGINT UNSIGNED)`,
       `CREATE TEMPORARY TABLE players (id VARCHAR(36) PRIMARY KEY, username VARCHAR(255), experience_points BIGINT UNSIGNED, level INT)`,
-      `CREATE TEMPORARY TABLE ships (id VARCHAR(36) PRIMARY KEY, player_id VARCHAR(36), location_name VARCHAR(255), location_planet_id INT, status VARCHAR(16), mining_tool VARCHAR(32))`,
+      `CREATE TEMPORARY TABLE ships (id VARCHAR(36) PRIMARY KEY, player_id VARCHAR(36), location_name VARCHAR(255), location_planet_id INT, status VARCHAR(16), mining_tool VARCHAR(32), design_id VARCHAR(36) NULL)`,
+      `CREATE TEMPORARY TABLE ship_designs (id VARCHAR(36) PRIMARY KEY, weapon_level TINYINT)`,
       `CREATE TEMPORARY TABLE game_clock (id INT PRIMARY KEY, game_time_at DATETIME(3))`,
       `CREATE TEMPORARY TABLE planet_mining (planet_id INT, player_id VARCHAR(36), workers_available INT DEFAULT 25, workers_assigned INT DEFAULT 0, ore_mined BIGINT UNSIGNED DEFAULT 0, last_cycle_at DATETIME(3), PRIMARY KEY (planet_id, player_id))`,
       `CREATE TEMPORARY TABLE planet_rocks (id INT AUTO_INCREMENT PRIMARY KEY, planet_id INT, slot_index TINYINT, resource VARCHAR(32), distance_ly DECIMAL(5,2), ore_remaining BIGINT UNSIGNED, respawn_at DATETIME(3), UNIQUE KEY (planet_id, slot_index))`,
       `CREATE TEMPORARY TABLE planet_rock_scans (planet_id INT, player_id VARCHAR(36), scanned_at DATETIME(3), PRIMARY KEY (planet_id, player_id))`,
-      `CREATE TEMPORARY TABLE player_mining_targets (player_id VARCHAR(36) PRIMARY KEY, ship_id VARCHAR(36), rock_id INT)`,
+      `CREATE TEMPORARY TABLE player_mining_targets (player_id VARCHAR(36) PRIMARY KEY, ship_id VARCHAR(36), rock_id INT, UNIQUE KEY (rock_id))`,
       `CREATE TEMPORARY TABLE player_resources (player_id VARCHAR(36), resource VARCHAR(100), amount BIGINT UNSIGNED, PRIMARY KEY (player_id, resource))`,
+      `CREATE TEMPORARY TABLE economy_events (player_id VARCHAR(36), resource_type VARCHAR(100), amount BIGINT UNSIGNED, event_type VARCHAR(32))`,
     ];
     for (const sql of tables) await connection.execute(sql);
     await connection.execute("INSERT INTO galaxies VALUES (1, 'Home')");
@@ -73,7 +75,7 @@ test("scan, shared targeting, and extraction use the same persistent planet rese
     assert.deepEqual(scanB.rocks.map((rock) => rock.id), scanA.rocks.map((rock) => rock.id));
     const rock = scanA.rocks[0];
     assert.equal((await post("s1/target", "a", "PUT", { rockId: rock.id })).status, 200);
-    assert.equal((await post("s2/target", "b", "PUT", { rockId: rock.id })).status, 200);
+    assert.equal((await post("s2/target", "b", "PUT", { rockId: rock.id })).status, 409);
     assert.equal((await get("s1", "a")).rocks.find((entry) => entry.id === rock.id).selected, true);
     await connection.execute("UPDATE game_clock SET game_time_at = '2026-01-01 00:00:05' WHERE id = 1");
     assert.deepEqual((await get("s1", "a")).miningCycle, {
@@ -84,10 +86,12 @@ test("scan, shared targeting, and extraction use the same persistent planet rese
     assert.equal((await get("s1", "a")).miningCycle, null);
     await connection.execute("UPDATE ships SET mining_tool = 'laser_cutter' WHERE id = 's1'");
     await connection.execute("UPDATE game_clock SET game_time_at = '2026-01-01 00:00:20' WHERE id = 1");
-    assert.equal((await get("s1", "a")).miningCycle.elapsedGameSeconds, 10);
-    await connection.execute("UPDATE game_clock SET game_time_at = '2026-01-01 00:00:10' WHERE id = 1");
+    assert.deepEqual((await get("s1", "a")).miningCycle, {
+      rockId: rock.id, elapsedGameSeconds: 20, cycleSeconds: 45, timeMultiplier: 1,
+    });
+    await connection.execute("UPDATE game_clock SET game_time_at = '2026-01-01 00:00:45' WHERE id = 1");
     await connection.beginTransaction();
-    await mineSelectedRocks(connection, "2026-01-01 00:00:10");
+    await mineSelectedRocks(connection, "2026-01-01 00:00:45");
     await connection.commit();
     const [firstCycle] = await connection.execute("SELECT amount FROM player_resources WHERE player_id = 'a' AND resource = 'Titanium'");
     assert.equal(Number(firstCycle[0].amount), 1);

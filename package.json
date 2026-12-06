@@ -5,6 +5,8 @@
   "scripts": {
     "start": "npm start --prefix server",
     "dev": "concurrently -n server,client -c blue,green \"npm:dev:server\" \"npm:dev:client\"",
+    "restart": "kill-port 4000 5173 && npm run build && npm run dev",
+    "wipe": "kill-port 4000 5173 && node server/reset-local-data.tmp.mjs --wipe && npm run build && npm run dev",
     "dev:clean": "kill-port 4000 5173 && npm run dev",
     "dev:server": "npm run dev --prefix server",
     "dev:client": "npm run dev --prefix client",

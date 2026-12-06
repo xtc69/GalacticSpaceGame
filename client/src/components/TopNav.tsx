@@ -1,9 +1,9 @@
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { subscribeSocket } from "../api/socket";
 import { DEFAULT_NAVIGATION_ICONS, NAVIGATION_TABS } from "./navigationConfig";
-import { getGalaxySeason, getNextGalaxySeasonStart } from "./galaxyData";
+import { getGameDay, getGameSeason } from "./gameCalendar";
 import "./TopNav.css";
 
 interface SimulationStatus {
@@ -13,10 +13,9 @@ interface SimulationStatus {
   uptimeMs: number;
   tickIntervalMs: number;
   timeMultiplier: number;
+  gameElapsedMs: number;
   receivedAt: number;
 }
-
-const TURN_DURATION_MS = 24 * 60 * 60 * 1000;
 
 function formatUptime(milliseconds: number): string {
   const totalSeconds = Math.floor(milliseconds / 1000);
@@ -36,6 +35,7 @@ interface TopNavProps {
   onInventory: () => void;
   onSettings: () => void;
   commandDeckRef?: (element: HTMLDivElement | null) => void;
+  arrivalAlarm?: ReactNode;
   showMapCommands?: boolean;
   onResetWorld?: () => void;
   resettingWorld?: boolean;
@@ -44,7 +44,7 @@ interface TopNavProps {
   variant?: "top" | "sidebar";
 }
 
-const GAME_SPEED_OPTIONS = [1, 2, 3, 5, 10];
+const GAME_SPEED_OPTIONS = [1, 2, 3, 5, 10, 25, 50, 100, 250];
 
 export function TopNav({
   activeTab,
@@ -53,6 +53,7 @@ export function TopNav({
   onInventory,
   onSettings,
   commandDeckRef,
+  arrivalAlarm,
   showMapCommands = false,
   onResetWorld,
   resettingWorld = false,
@@ -72,9 +73,8 @@ export function TopNav({
     return () => window.clearInterval(interval);
   }, []);
 
-  const updateSimulationSpeed = async (event: ChangeEvent<HTMLSelectElement>) => {
+  const updateSimulationSpeed = async (timeMultiplier: number) => {
     if (!token) return;
-    const timeMultiplier = Number(event.target.value);
     setSpeedUpdating(true);
     setSpeedError(null);
     try {
@@ -106,6 +106,7 @@ export function TopNav({
           const processUptimeMs = Number(status.processUptimeMs);
           const tickIntervalMs = Number(status.tickIntervalMs);
           const timeMultiplier = Number(status.timeMultiplier);
+          const gameElapsedMs = status.gameElapsedMs;
           if (
             !Number.isFinite(uptimeMs) ||
             uptimeMs < 0 ||
@@ -114,9 +115,12 @@ export function TopNav({
             !Number.isFinite(tickIntervalMs) ||
             tickIntervalMs <= 0 ||
             !Number.isFinite(timeMultiplier) ||
-            timeMultiplier <= 0
+            timeMultiplier <= 0 ||
+            typeof gameElapsedMs !== "number" ||
+            !Number.isFinite(gameElapsedMs) ||
+            gameElapsedMs < 0
           ) return;
-          setSimulation({ ...status, uptimeMs, processUptimeMs, tickIntervalMs, timeMultiplier, receivedAt: Date.now() });
+          setSimulation({ ...status, uptimeMs, processUptimeMs, tickIntervalMs, timeMultiplier, gameElapsedMs, receivedAt: Date.now() });
         }
       };
       const requestStatus = () => socket.emit("simulation:status:request");
@@ -167,12 +171,9 @@ export function TopNav({
         year: "numeric",
       })
     : "--";
-  const serverDay = Math.floor(elapsedMs / TURN_DURATION_MS) + 1;
-  const realDate = new Date(clockNow);
-  const season = getGalaxySeason(realDate);
-  const nextSeasonStart = getNextGalaxySeasonStart(realDate);
-  const nextSeason = getGalaxySeason(nextSeasonStart);
-  const nextSeasonDate = nextSeasonStart.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const gameElapsedMs = simulation
+    ? simulation.gameElapsedMs + Math.max(0, clockNow - simulation.receivedAt) * simulation.timeMultiplier
+    : null;
   const serverTime = serverNow?.toLocaleTimeString(undefined, {
     hour: "numeric",
     minute: "2-digit",
@@ -182,21 +183,23 @@ export function TopNav({
   return (
     <header className={`topnav ${variant === "sidebar" ? "topnav--sidebar" : ""}`}>
       <button
-        className="topnav__brand"
+        className={`topnav__brand ${activeTab === "Command System" ? "topnav__brand--active" : ""}`}
         type="button"
-        aria-label="Space Battles home"
-        onClick={() => onTabChange("Fleet")}
+        aria-label="Open Command System"
+        title="Command System"
+        aria-pressed={activeTab === "Command System"}
+        data-command-system-trigger=""
+        onClick={() => onTabChange("Command System")}
       >
-        <div className="topnav__logo" aria-hidden="true">⚔</div>
+        <div className="app-logo topnav__logo" aria-hidden="true">⚔</div>
         <span className="topnav__brand-name">Space Battle&apos;s</span>
       </button>
       <nav className="topnav__tabs" aria-label="Main navigation">
-        {NAVIGATION_TABS.map((tab) => (
+        {[...NAVIGATION_TABS, ...(player?.isAdmin ? ["Admin"] : [])].map((tab) => (
           <button
             key={tab}
             className={`topnav__tab ${activeTab === tab ? "topnav__tab--active" : ""}`}
             aria-current={activeTab === tab ? "page" : undefined}
-            data-command-system-trigger={tab === "Command System" ? "" : undefined}
             title={variant === "sidebar" ? tab : undefined}
             onClick={() => onTabChange(tab)}
           >
@@ -210,71 +213,73 @@ export function TopNav({
         ))}
       </nav>
       <div ref={commandDeckRef} className="galaxy-command-bar" hidden={!showMapCommands} />
-      <div className="topnav__simulation" aria-label="Server status and real-world season">
-        <span className="topnav__simulation-item topnav__simulation-item--server-started">
-          <span>SERVER STARTED</span>
-          <strong>{serverStartLabel}</strong>
-        </span>
-        <span className="topnav__simulation-item topnav__simulation-item--online" title="Unique accounts currently connected">
-          <span>PLAYERS ONLINE</span>
-          <strong>{onlineAccounts === null ? "--" : onlineAccounts.toLocaleString()}</strong>
-        </span>
-        <span className="topnav__simulation-item topnav__simulation-item--uptime">
-          <span>SERVER UPTIME</span>
-          <strong>{simulation ? formatUptime(processElapsedMs) : "--"}</strong>
-        </span>
-        <span className="topnav__simulation-item">
-          <span>SERVER TIME</span>
-          <strong>{serverTime}</strong>
-        </span>
-        <span className="topnav__simulation-item">
-          <span>SERVER DAY</span>
-          <strong>{simulation ? `Day ${serverDay.toLocaleString()}` : "--"}</strong>
-        </span>
-        {player?.isAdmin && (
-          <label className="topnav__simulation-item topnav__simulation-speed">
-            <span>GAME SPEED</span>
-            <select
-              aria-label="Set game simulation speed"
-              value={simulation?.timeMultiplier ?? 3}
-              onChange={(event) => { void updateSimulationSpeed(event); }}
-              disabled={speedUpdating}
-            >
-              {simulation?.timeMultiplier !== undefined &&
-                !GAME_SPEED_OPTIONS.includes(simulation.timeMultiplier) && (
-                  <option value={simulation.timeMultiplier}>
-                    {simulation.timeMultiplier.toLocaleString(undefined, { maximumFractionDigits: 2 })}× configured
-                  </option>
-                )}
+      <div className="topnav__status-bar">
+        <div className="topnav__simulation" aria-label="Server status and game season" tabIndex={0}>
+          <span className="topnav__simulation-item topnav__simulation-item--server-started">
+            <span>SERVER STARTED</span>
+            <strong>{serverStartLabel}</strong>
+          </span>
+          <span className="topnav__simulation-item topnav__simulation-item--online" title="Unique accounts currently connected">
+            <span>PLAYERS ONLINE</span>
+            <strong>{onlineAccounts === null ? "--" : onlineAccounts.toLocaleString()}</strong>
+          </span>
+          <span className="topnav__simulation-item topnav__simulation-item--uptime">
+            <span>SERVER UPTIME</span>
+            <strong>{simulation ? formatUptime(processElapsedMs) : "--"}</strong>
+          </span>
+          <span className="topnav__simulation-item">
+            <span>SERVER TIME</span>
+            <strong>{serverTime}</strong>
+          </span>
+          <span className="topnav__simulation-item">
+            <span>SERVER DAY</span>
+            <strong>{gameElapsedMs !== null ? `Day ${getGameDay(gameElapsedMs).toLocaleString()}` : "--"}</strong>
+          </span>
+          <span className="topnav__simulation-item topnav__simulation-item--season">
+            <span>SEASON</span>
+            <strong>{gameElapsedMs !== null ? getGameSeason(gameElapsedMs) : "--"}</strong>
+          </span>
+          {player?.isAdmin && (
+            <div className="topnav__admin-speed" role="group" aria-label="Admin game speed">
+              <span>ADMIN · GAME SPEED</span>
               {GAME_SPEED_OPTIONS.map((speed) => (
-                <option key={speed} value={speed}>{speed}×</option>
+                <button
+                  key={speed}
+                  type="button"
+                  className={simulation?.timeMultiplier === speed ? "topnav__admin-speed--active" : ""}
+                  aria-pressed={simulation?.timeMultiplier === speed}
+                  disabled={speedUpdating}
+                  onClick={() => { void updateSimulationSpeed(speed); }}
+                >
+                  {speed}×
+                </button>
               ))}
-            </select>
-            {speedError && <small className="topnav__simulation-speed-error" role="alert">{speedError}</small>}
-          </label>
-        )}
-        <span className="topnav__simulation-item topnav__simulation-item--season" title="Northern Hemisphere meteorological seasons in your local time; independent of game speed">
-          <span>REAL-WORLD SEASON</span>
-          <strong>{season} · {nextSeason} {nextSeasonDate}</strong>
-        </span>
-        {!showMapCommands && <button
-          type="button"
-          className={`topnav__inventory${inventoryOpen ? " topnav__inventory--active" : ""}`}
-          aria-expanded={inventoryOpen}
-          aria-controls="inventory-side-panel"
-          aria-keyshortcuts="I"
-          onClick={onInventory}
-        >
-          Inventory <kbd>I</kbd>
-        </button>}
-        {player?.isAdmin && onResetWorld && (
-          <div className="topnav__reset">
-            <button type="button" onClick={onResetWorld} disabled={resettingWorld}>
-              {resettingWorld ? "Resetting…" : "Reset world"}
-            </button>
-            {resetWorldError && <small role="alert">{resetWorldError}</small>}
-          </div>
-        )}
+              {simulation && !GAME_SPEED_OPTIONS.includes(simulation.timeMultiplier) && (
+                <em>{simulation.timeMultiplier.toLocaleString(undefined, { maximumFractionDigits: 2 })}× configured</em>
+              )}
+              {speedError && <small role="alert">{speedError}</small>}
+            </div>
+          )}
+          {!showMapCommands && <button
+            type="button"
+            className={`topnav__inventory${inventoryOpen ? " topnav__inventory--active" : ""}`}
+            aria-expanded={inventoryOpen}
+            aria-controls="inventory-side-panel"
+            aria-keyshortcuts="I"
+            onClick={onInventory}
+          >
+            Inventory <kbd>I</kbd>
+          </button>}
+          {player?.isAdmin && onResetWorld && (
+            <div className="topnav__reset">
+              <button type="button" onClick={onResetWorld} disabled={resettingWorld}>
+                {resettingWorld ? "Resetting…" : "Reset world"}
+              </button>
+              {resetWorldError && <small role="alert">{resetWorldError}</small>}
+            </div>
+          )}
+        </div>
+        {arrivalAlarm && <div className="topnav__arrival-alarm">{arrivalAlarm}</div>}
       </div>
       <div className="topnav__status">
         <span className="topnav__credits">⛁ {player?.credits.toLocaleString() ?? "--"}</span>

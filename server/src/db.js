@@ -271,6 +271,9 @@ export async function initializeDatabase() {
           username VARCHAR(255) NOT NULL UNIQUE,
           passwordHash VARCHAR(255) NOT NULL,
           email VARCHAR(255),
+          email_verified BOOLEAN NOT NULL DEFAULT TRUE,
+          email_verification_hash CHAR(64) NULL,
+          email_verification_expires_at DATETIME(3) NULL,
           credits BIGINT DEFAULT 0,
           \`rank\` VARCHAR(100),
           level INT DEFAULT 1,
@@ -286,6 +289,10 @@ export async function initializeDatabase() {
         "experience_points",
         "BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER level",
       );
+      await ensureColumn(connection, "players", "email_verified", "BOOLEAN NOT NULL DEFAULT TRUE");
+      await ensureColumn(connection, "players", "email_verification_hash", "CHAR(64) NULL");
+      await ensureColumn(connection, "players", "email_verification_expires_at", "DATETIME(3) NULL");
+      await ensureIndex(connection, "players", "idx_players_email_verification", "`email_verification_hash`");
 
       await connection.execute(`
         CREATE TABLE IF NOT EXISTS galaxies (
@@ -707,6 +714,21 @@ export async function initializeDatabase() {
           INDEX idx_target_rock (rock_id)
         )
       `);
+      await connection.execute(`
+       DELETE target FROM player_mining_targets target
+       LEFT JOIN ships s ON s.id = target.ship_id AND s.player_id = target.player_id
+       LEFT JOIN planet_rocks r ON r.id = target.rock_id
+       WHERE s.id IS NULL OR s.status NOT IN ('docked', 'idle')
+          OR s.location_planet_id IS NULL OR s.location_planet_id <> r.planet_id
+          OR r.id IS NULL OR r.ore_remaining = 0
+      `);
+      await connection.execute(`
+       DELETE target FROM player_mining_targets target
+       JOIN player_mining_targets keeper
+         ON keeper.rock_id = target.rock_id
+        AND keeper.player_id < target.player_id
+      `);
+      await ensureIndex(connection, "player_mining_targets", "unique_target_rock", "rock_id", true);
       const [playerResourcesTable] = await connection.execute(
         `SELECT 1 FROM information_schema.TABLES
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'player_resources'

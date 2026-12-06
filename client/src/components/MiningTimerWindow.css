@@ -1,0 +1,68 @@
+.mining-timer {
+  position: fixed;
+  top: 50%;
+  left: calc(50% + 34px);
+  z-index: 40;
+  display: grid;
+  gap: 4px;
+  width: min(320px, calc(100vw - 100px));
+  transform: translate(-50%, -50%);
+  color: #e5f6ef;
+  pointer-events: none;
+  text-shadow: 0 1px 5px #000, 0 0 12px rgba(0, 0, 0, .9);
+}
+
+.mining-timer header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.mining-timer header strong {
+  color: #e5f6ef;
+  font-size: 11px;
+}
+
+.mining-timer small {
+  color: #b0cbca;
+  font-size: 9px;
+}
+
+.mining-timer .mining-cycle {
+  overflow: visible;
+  border: 0;
+  background: transparent;
+}
+
+.mining-timer .mining-cycle__meter {
+  gap: 4px;
+  padding: 0;
+}
+
+.mining-timer .mining-cycle__meter-label {
+  color: #9de0c0;
+  font-size: 8px;
+}
+
+.mining-timer .mining-cycle__meter-label strong {
+  color: #fff0bf;
+  font-size: 9px;
+}
+
+.mining-timer .mining-cycle__track {
+  height: 3px;
+  border: 0;
+  background: rgba(5, 16, 25, .6);
+}
+
+.mining-timer .mining-cycle__meter > small {
+  display: none;
+}
+
+@media (max-width: 800px) {
+  .mining-timer {
+    left: calc(50% + 29px);
+    width: min(320px, calc(100vw - 84px));
+  }
+}

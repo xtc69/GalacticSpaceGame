@@ -1,0 +1,4 @@
+.window-bar-controls { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; margin-right: 8px; }
+.window-bar-controls button { width: 24px; height: 24px; padding: 0; border: 1px solid rgba(115, 211, 208, .45); background: rgba(9, 29, 37, .9); color: #d7eff0; font: 14px/1 ui-monospace, monospace; cursor: pointer; }
+.window-bar-controls button:hover { border-color: #73d3d0; }
+.window-bar-controls input[type="range"] { width: 70px; accent-color: #73d3d0; cursor: pointer; }

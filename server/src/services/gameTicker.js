@@ -3,6 +3,7 @@ import { awardExperience } from "./experience.js";
 import { mineSelectedRocks, respawnDueRocks } from "./miningRocks.js";
 import { consumeTravelFuel } from "./travelFuel.js";
 import { finishAllDueResearch } from "./researchProgress.js";
+import { maybeRecordMetricSample } from "./balanceMetrics.js";
 import {
   TICK_INTERVAL_MS,
   getGameTimeMultiplier,
@@ -213,6 +214,7 @@ export function startGameTicker(io) {
       .then((tickCompleted) => {
         if (!tickCompleted) return;
         io.emit("simulation:status", getSimulationStatus());
+        void maybeRecordMetricSample();
       })
       .catch((error) => console.error("Game tick failed:", error))
       .finally(() => {

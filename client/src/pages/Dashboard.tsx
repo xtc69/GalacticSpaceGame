@@ -13,6 +13,7 @@ import {
 } from "../api/client";
 import { getSocket, subscribeSocket } from "../api/socket";
 import { TopNav } from "../components/TopNav";
+import { applyFlightLock } from "../components/flightLock";
 import { DEFAULT_NAVIGATION_ICONS, NAVIGATION_TABS } from "../components/navigationConfig";
 import { PlayerStatsPanel } from "../components/PlayerStatsPanel";
 import { FleetDetail } from "../components/FleetDetail";
@@ -20,13 +21,16 @@ import { FleetManagement } from "../components/FleetManagement";
 import { CombatLogPanel } from "../components/CombatLogPanel";
 import { EconomyPanel } from "../components/EconomyPanel";
 import { PinButton } from "../components/PinButton";
+import { WindowBarControls } from "../components/WindowBarControls";
 import { WalletPanel } from "../components/WalletPanel";
 import { GalaxyMap } from "../components/GalaxyMap";
 import { ShipDesigner } from "../components/ShipDesigner";
 import { ResearchTree } from "../components/ResearchTree";
+import { AdminBalance } from "../components/AdminBalance";
 import { HomeworldBuild } from "../components/HomeworldBuild";
 import { GalaxyOverviewDock } from "../components/GalaxyOverviewDock";
 import { ArrivalAlarmWidget } from "../components/ArrivalAlarmWidget";
+import { getGameSeason, type GameSeason } from "../components/gameCalendar";
 import { useOutsidePointerDown } from "../components/useOutsidePointerDown";
 import { EscapeWindowsProvider, useEscapeWindow } from "../components/escapeWindows";
 import {
@@ -87,7 +91,8 @@ const HOTKEY_GROUPS: Array<{ title: string; actions: Array<[MapHotkeyAction, str
     actions: [
       ["selectShip1", "Select ship 1 / Ship hotbar"], ["selectShip2", "Select ship 2"], ["selectShip3", "Select ship 3"], ["selectShip4", "Select ship 4"],
       ["target", "Target next"], ["warp", "Move / warp"], ["fire", "Fire"],
-      ["systemFlight", "Ship controls"], ["systemMining", "Mining system / Mine hotbar"], ["systemForge", "Forge system"],
+      ["systemFlight", "Ship controls"], ["systemMining", "Mining system / Mine hotbar"], ["miningLaser", "Mining laser"],
+      ["systemForge", "Forge system"],
       ["systemArchive", "Archive system"], ["systemTrade", "Trade system"],
     ],
   },
@@ -118,10 +123,22 @@ function loadMapHotkeys(): MapHotkeys {
     if (!parsed || typeof parsed !== "object") return DEFAULT_MAP_HOTKEYS;
     const result = { ...DEFAULT_MAP_HOTKEYS };
     const claimedKeys = new Set<string>();
+    const configuredKeys = new Set(
+      HOTKEY_GROUPS.flatMap((group) => group.actions)
+        .map(([action]) => (parsed as Record<string, unknown>)[action])
+        .filter((key): key is string => typeof key === "string")
+        .map((key) => key.toLowerCase()),
+    );
     for (const group of HOTKEY_GROUPS) {
       for (const [action] of group.actions) {
         const value = (parsed as Record<string, unknown>)[action];
-        const key = value === undefined ? DEFAULT_MAP_HOTKEYS[action] : value;
+        let key: unknown = value === undefined ? DEFAULT_MAP_HOTKEYS[action] : value;
+        if (value === undefined && typeof key === "string"
+          && (claimedKeys.has(key.toLowerCase()) || configuredKeys.has(key.toLowerCase()))) {
+          key = HOTKEY_KEYBOARD_ROWS.flat().find((candidate) => (
+            !claimedKeys.has(candidate.toLowerCase()) && !configuredKeys.has(candidate.toLowerCase())
+          ));
+        }
         if (typeof key !== "string" || !key || key.length > 20) return DEFAULT_MAP_HOTKEYS;
         const normalized = key.toLowerCase();
         if (["escape", "tab", "shift", "control", "alt", "meta"].includes(normalized) || claimedKeys.has(normalized)) {
@@ -214,6 +231,7 @@ function DashboardContent() {
   const [fleetError, setFleetError] = useState<string | null>(null);
   const [homeworldMining, setHomeworldMining] = useState<HomeworldMiningStatus | null>(null);
   const [homeworldMiningError, setHomeworldMiningError] = useState<string | null>(null);
+  const [gameSeason, setGameSeason] = useState<GameSeason | null>(null);
   const [nearbyPlayers, setNearbyPlayers] = useState<NearbyPlayer[]>([]);
   const [nearbyPlayersError, setNearbyPlayersError] = useState<string | null>(null);
   const [exploration, setExploration] = useState<ExplorationStatus>({
@@ -239,6 +257,7 @@ function DashboardContent() {
   const [hotkeys, setHotkeys] = useState<MapHotkeys>(loadMapHotkeys);
   const [hotbarOrder, setHotbarOrder] = useState<HotbarAction[]>(loadHotbarOrder);
   const [mineHotbarRequest, setMineHotbarRequest] = useState(0);
+  const [laserHotbarRequest, setLaserHotbarRequest] = useState(0);
   const [navigationIcons, setNavigationIcons] = useState<Record<string, string>>(loadNavigationIcons);
   const [capturingHotkey, setCapturingHotkey] = useState<MapHotkeyAction | null>(null);
   const [selectedHotkeyAction, setSelectedHotkeyAction] = useState<MapHotkeyAction | null>(null);
@@ -300,6 +319,7 @@ function DashboardContent() {
   const settingsWindowFrame = useWindowFrame(
     windowLayouts.settings,
     (layout) => commitWindowLayout("settings", layout),
+    { width: 560, height: 500 },
   );
   const commandWindowFrame = useWindowFrame(
     windowLayouts.command,
@@ -316,7 +336,7 @@ function DashboardContent() {
   const [planetPinned, togglePlanetPin] = usePinnedWindow("planetOperations");
 
   useOutsidePointerDown(commandWindowFrame.ref, activeTab === "Command System" && !commandPinned, openFleetCommand, "[data-command-system-trigger]");
-  useOutsidePointerDown(consoleWindowFrame.ref, mapWindowOpen && !consolePinned, () => setMapWindowOpen(false));
+  useOutsidePointerDown(consoleWindowFrame.ref, mapWindowOpen && !consolePinned,   () => setMapWindowOpen(false), ".topnav");
   useOutsidePointerDown(
     fleetWindowFrame.ref,
     fleetToolWindow !== null && !fleetToolsPinned,
@@ -418,6 +438,8 @@ function DashboardContent() {
         setSelectedShipId(ships[0]?.id ?? null);
       } else if (action === "systemMining") {
         setMineHotbarRequest((request) => request + 1);
+      } else if (action === "miningLaser") {
+        setLaserHotbarRequest((request) => request + 1);
       } else if (action === "zoomIn" || action === "zoomOut") {
         setZoomRequest((current) => ({ sequence: (current?.sequence ?? 0) + 1, direction: action === "zoomIn" ? 1 : -1 }));
       }
@@ -546,7 +568,7 @@ function DashboardContent() {
       const request = ++shipRefreshSequence.current;
       void api.fleet(token).then((fleet) => {
         if (cancelled || request !== shipRefreshSequence.current) return;
-        setShips(fleet);
+        setShips((prev) => applyFlightLock(prev, fleet));
         setFleetLoaded(true);
         setFleetError(null);
       }).catch((error: unknown) => {
@@ -576,17 +598,25 @@ function DashboardContent() {
     refreshMiningStatus(true);
     const unsubscribe = subscribeSocket((socket) => {
       detachSocket();
+      setGameSeason(null);
       if (!socket) return;
       const onFleetUpdate = (update: FleetUpdate) => {
         if (!fleetPageVisited && update.resources.includes("mining")) refreshMiningStatus();
         if (update.resources.includes("ships")) refreshShips();
       };
-      const onSimulationStatus = (status: { timeMultiplier: number }) => {
+      const onSimulationStatus = (status: { timeMultiplier: number; gameElapsedMs: number }) => {
         if (!Number.isFinite(status?.timeMultiplier) || status.timeMultiplier <= 0) return;
         if (lastMultiplier !== undefined && lastMultiplier !== status.timeMultiplier && hasMovingShips.current) refreshShips();
         lastMultiplier = status.timeMultiplier;
+        if (typeof status.gameElapsedMs === "number" && Number.isFinite(status.gameElapsedMs) && status.gameElapsedMs >= 0) {
+          setGameSeason(getGameSeason(status.gameElapsedMs));
+        }
       };
-      const onConnect = () => { if (hasMovingShips.current) refreshShips(); };
+      const onDisconnect = () => setGameSeason(null);
+      const onConnect = () => {
+        socket.emit("simulation:status:request");
+        if (hasMovingShips.current) refreshShips();
+      };
       const onPlayerUpdate = () => {
         const now = Date.now();
         if (cancelled || now - lastPlayerRefreshAt < 3000) return;
@@ -601,13 +631,16 @@ function DashboardContent() {
       socket.on("fleet:update", onFleetUpdate);
       socket.on("simulation:status", onSimulationStatus);
       socket.on("connect", onConnect);
+      socket.on("disconnect", onDisconnect);
       socket.on("player:update", onPlayerUpdate);
       socket.on("exploration:update", onExplorationUpdate);
       socket.on("game:reset", onGameReset);
+      if (socket.connected) socket.emit("simulation:status:request");
       detachSocket = () => {
         socket.off("fleet:update", onFleetUpdate);
         socket.off("simulation:status", onSimulationStatus);
         socket.off("connect", onConnect);
+        socket.off("disconnect", onDisconnect);
         socket.off("player:update", onPlayerUpdate);
         socket.off("exploration:update", onExplorationUpdate);
         socket.off("game:reset", onGameReset);
@@ -688,6 +721,7 @@ function DashboardContent() {
         tabIcons={navigationIcons}
         inventoryOpen={inventoryOpen}
         commandDeckRef={setCommandDeckHost}
+        arrivalAlarm={player ? <ArrivalAlarmWidget key={player.id} playerId={player.id} ships={ships} fleetLoaded={fleetLoaded} /> : null}
         showMapCommands={galaxyMapVisible}
         onResetWorld={() => { void resetGameProgress(); }}
         resettingWorld={resettingGame}
@@ -752,6 +786,7 @@ function DashboardContent() {
                 <button className={commandView === "bridge" ? "command-system__nav-button command-system__nav-button--active" : "command-system__nav-button"} onClick={() => navigateCommandView("bridge")}>Bridge</button>
                 <button className={commandView === "design" ? "command-system__nav-button command-system__nav-button--active" : "command-system__nav-button"} onClick={() => navigateCommandView("design")}>Ship designer</button>
                 <button className="command-system__nav-button" type="button" onClick={openFleetCommand} aria-label="Close Command System">Close</button>
+                <WindowBarControls frame={commandWindowFrame} label="Command System window" />
                 <PinButton label="Command System window" pinned={commandPinned} onToggle={toggleCommandPin} />
               </nav>
             </header>
@@ -838,12 +873,12 @@ function DashboardContent() {
               </div>
               </div>
             )}
-            <button className="window-frame__resize-handle" type="button" aria-label="Resize Command System window" onPointerDown={commandWindowFrame.onResizeStart} />
+
         </main>
         {galaxyMapVisible && (
           <>
               <main
-                className={`dashboard__main dashboard__main--overlay ${mapWindowOpen ? "dashboard__main--map-window" : ""} ${activeTab === "Shipyard" || activeTab === "Research Tree" ? "dashboard__main--map-window-wide" : ""} ${fleetPanelOpen ? "" : "dashboard__main--collapsed"}`}
+                className={`dashboard__main dashboard__main--overlay ${mapWindowOpen ? "dashboard__main--map-window" : ""} ${activeTab === "Shipyard" || activeTab === "Research Tree" || activeTab === "Admin" ? "dashboard__main--map-window-wide" : ""} ${fleetPanelOpen ? "" : "dashboard__main--collapsed"}`}
                 aria-label={`${activeTab} map panel`}
                 hidden={!mapWindowOpen}
                 ref={consoleWindowFrame.ref}
@@ -865,6 +900,7 @@ function DashboardContent() {
                   >
                     {fleetPanelOpen ? "‹" : "›"}
                   </button>
+                  <WindowBarControls frame={consoleWindowFrame} label="map console window" />
                   <PinButton label="map console window" pinned={consolePinned} onToggle={toggleConsolePin} />
                   <button
                     className="dashboard__window-toggle"
@@ -911,6 +947,7 @@ function DashboardContent() {
                     <WalletPanel ships={ships} onFleetUpdated={loadData} />
                   </div>
                 )}
+                {activeTab === "Admin" && player?.isAdmin && <AdminBalance token={token} />}
                 {activeTab === "Research Tree" && <ResearchTree token={token} />}
                 {["Missions", "Comms", "Guild"].includes(activeTab) && (
                   <section className="dashboard__map-window-placeholder">
@@ -919,12 +956,6 @@ function DashboardContent() {
                     <p>This console is not available yet. The galaxy map remains open while you switch sections.</p>
                   </section>
                 )}
-                <button
-                  className="window-frame__resize-handle"
-                  type="button"
-                  aria-label="Resize map console window"
-                  onPointerDown={consoleWindowFrame.onResizeStart}
-                />
               </main>
               {activeTab !== "Fleet" && (
                 <PlayerStatsPanel
@@ -953,11 +984,13 @@ function DashboardContent() {
               hotkeys={hotkeys}
               hotbarOrder={hotbarOrder}
               mineHotbarRequest={mineHotbarRequest}
+              laserHotbarRequest={laserHotbarRequest}
               zoomRequest={zoomRequest}
               commandDeckHost={commandDeckHost}
               miningStatus={homeworldMining}
               miningStatusError={homeworldMiningError}
               homePlanet={player?.homePlanet ?? null}
+              gameSeason={gameSeason}
               discoveredGalaxyIds={exploration.galaxyIds}
               surveyedGalaxyIds={exploration.surveyedGalaxyIds}
               explorationError={explorationError}
@@ -1017,6 +1050,7 @@ function DashboardContent() {
               <h2 id="fleet-tool-window-title">
                 {fleetToolWindow === "scanner" ? "Tactical Scanner" : "Fleet"}
               </h2>
+              <WindowBarControls frame={fleetWindowFrame} label="fleet tools window" />
               <PinButton label="fleet tools window" pinned={fleetToolsPinned} onToggle={toggleFleetToolsPin} />
               <button
                 className="fleet-tool-window__close"
@@ -1033,10 +1067,8 @@ function DashboardContent() {
               windowMode={fleetToolWindow ?? "fleet"}
               onWindowModeChange={setFleetToolWindow}
             />
-            <button className="window-frame__resize-handle" type="button" aria-label="Resize fleet tools window" onPointerDown={fleetWindowFrame.onResizeStart} />
           </section>
         )}
-        {player && <ArrivalAlarmWidget key={player.id} playerId={player.id} ships={ships} fleetLoaded={fleetLoaded} />}
       </div>
       {galaxyMapVisible && (
         <GalaxyOverviewDock
@@ -1081,11 +1113,12 @@ function DashboardContent() {
                   : settingsPage === "hotbar"
                     ? "Reorder bottom-bar buttons and review their assigned shortcuts."
                     : settingsPage === "windows"
-                      ? "Drag a window by its title bar, resize it from the corner, or set its layout here."
+                      ? "Drag a window by its title bar, use its − / + and transparency slider, or set its layout here."
                       : settingsPage === "navigation"
                         ? "Choose the symbols shown on each left-bar navigation button."
                         : "Configure your galaxy interface and account controls."}</p>
               </div>
+              <WindowBarControls frame={settingsWindowFrame} label="settings window" />
               <button
                 type="button"
                 className="settings-panel__close"
@@ -1465,12 +1498,6 @@ function DashboardContent() {
                 </div>
               </div>
             )}
-            <button
-              className="window-frame__resize-handle"
-              type="button"
-              aria-label="Resize settings window"
-              onPointerDown={settingsWindowFrame.onResizeStart}
-            />
           </section>
         </div>
       )}

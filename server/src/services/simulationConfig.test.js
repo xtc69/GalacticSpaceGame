@@ -9,7 +9,7 @@ process.env.MYSQL_USER = "test";
 process.env.MYSQL_DATABASE = "simulation_config_test";
 delete process.env.GAME_TIME_MULTIPLIER;
 
-const { getGameTimeMultiplier, resetGameTimeMultiplier } = await import("./simulationConfig.js");
+const { getGameTimeMultiplier, getSimulationStatus, resetGameClock, resetGameTimeMultiplier } = await import("./simulationConfig.js");
 const { signToken } = await import("../auth.js");
 const { default: router } = await import("../routes/game.js");
 
@@ -17,7 +17,8 @@ test("admin speed control defaults to 3x, accepts 3x and 10x, and rejects other 
   assert.equal(getGameTimeMultiplier(), 3);
   const app = express();
   app.use(express.json(), router);
-  app.set("io", { emit() {} });
+  const statuses = [];
+  app.set("io", { emit(event, status) { if (event === "simulation:status") statuses.push(status); } });
   const server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   t.after(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
@@ -35,8 +36,14 @@ test("admin speed control defaults to 3x, accepts 3x and 10x, and rejects other 
   assert.equal((await changeSpeed("balance-admin", 4)).status, 400);
   assert.equal((await changeSpeed("balance-admin", 10)).status, 200);
   assert.equal(getGameTimeMultiplier(), 10);
+  assert.equal(statuses.length, 1);
+  assert.equal(statuses[0].timeMultiplier, 10);
+  assert.ok(Number.isFinite(statuses[0].gameElapsedMs) && statuses[0].gameElapsedMs >= 0);
   assert.equal((await changeSpeed("balance-admin", 3)).status, 200);
   assert.equal(getGameTimeMultiplier(), 3);
+  assert.ok(statuses[1].gameElapsedMs >= statuses[0].gameElapsedMs);
   resetGameTimeMultiplier();
+  resetGameClock();
   assert.equal(getGameTimeMultiplier(), 3);
+  assert.ok(getSimulationStatus().gameElapsedMs < 1000);
 });

@@ -1,5 +1,7 @@
+import type { GameSeason } from "./gameCalendar";
+
 export type GalaxyType = "mining" | "forge" | "archive" | "frontier" | "trade";
-export type GalaxySeason = "Spring" | "Summer" | "Autumn" | "Winter";
+export type GalaxySeason = GameSeason;
 
 export interface GalaxyTypeDetails {
   label: string;
@@ -22,7 +24,7 @@ export interface Galaxy {
   y: number;
   distanceLy: number;
   type: GalaxyType;
-  season: GalaxySeason;
+  season: GalaxySeason | null;
   weather: string;
   controlled: boolean;
   systemLevel: number;
@@ -53,7 +55,7 @@ const GALAXY_NAME_SUFFIXES = [
 const SEASONAL_WEATHER: Record<GalaxySeason, readonly string[]> = {
   Spring: ["ion rain", "solar winds", "nebula mist", "meteor showers"],
   Summer: ["solar flares", "radiation storms", "clear skies", "plasma currents"],
-  Autumn: ["magnetic squalls", "dust fronts", "asteroid drift", "ion turbulence"],
+  Fall: ["magnetic squalls", "dust fronts", "asteroid drift", "ion turbulence"],
   Winter: ["ice-dust clouds", "deep-space freeze", "comet showers", "static auroras"],
 };
 
@@ -102,33 +104,16 @@ const GALAXY_POSITIONS = Array.from(
   (_, index) => getGalaxyPosition(index + 1),
 );
 
-export function getGalaxySeason(date: Date): GalaxySeason {
-  const month = date.getMonth();
-  if (month <= 1 || month === 11) return "Winter";
-  if (month <= 4) return "Spring";
-  if (month <= 7) return "Summer";
-  return "Autumn";
-}
-
-export function getNextGalaxySeasonStart(date: Date): Date {
-  const month = date.getMonth();
-  const year = date.getFullYear();
-  if (month < 2) return new Date(year, 2, 1);
-  if (month < 5) return new Date(year, 5, 1);
-  if (month < 8) return new Date(year, 8, 1);
-  if (month < 11) return new Date(year, 11, 1);
-  return new Date(year + 1, 2, 1);
-}
-
 export function getGalaxyWeather(galaxyId: number, season: GalaxySeason): string {
   const weather = SEASONAL_WEATHER[season];
   const seed = Math.imul(galaxyId ^ (season.length * 0x45d9f3b), 0x45d9f3b) >>> 0;
   return weather[seed % weather.length] ?? "clear skies";
 }
 
-export type WeatherColor = "clear" | "storm" | "rain" | "dust" | "cold" | "solar" | "mist";
+export type WeatherColor = "unknown" | "clear" | "storm" | "rain" | "dust" | "cold" | "solar" | "mist";
 
 const WEATHER_COLORS: Record<string, WeatherColor> = {
+  "weather unavailable": "unknown",
   "clear skies": "clear",
   "ion rain": "rain",
   "acid rain": "rain",
@@ -264,11 +249,10 @@ export function getPlanetOreReserve(galaxyId: number, planetNumber: number): num
 
 export function createGalaxies(
   homeGalaxyId: number | null,
-  date = new Date(),
+  season: GalaxySeason | null,
   includeAllSystems = false,
   discoveredGalaxyIds: readonly number[] = [],
 ): Galaxy[] {
-  const season = getGalaxySeason(date);
   const visibleIds = includeAllSystems
     ? Array.from({ length: GALAXY_COUNT }, (_, index) => index + 1)
     : Array.from(new Set([
@@ -299,7 +283,7 @@ export function createGalaxies(
       distanceLy,
       type: SYSTEM_TYPES[seed % SYSTEM_TYPES.length],
       season,
-      weather: getGalaxyWeather(id, season),
+      weather: season ? getGalaxyWeather(id, season) : "Weather unavailable",
       controlled: id === homeGalaxyId,
       systemLevel: getSystemLevel(id),
       zoneLevel: (secondSeed % 5) + 1,

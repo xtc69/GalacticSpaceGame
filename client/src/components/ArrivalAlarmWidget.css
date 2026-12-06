@@ -1,8 +1,7 @@
 .arrival-clock {
-  position: absolute;
-  left: 12px;
-  bottom: 8px;
-  z-index: 20;
+  position: relative;
+  display: flex;
+  align-items: center;
   color: #d7eff0;
   font: 12px ui-monospace, SFMono-Regular, Consolas, monospace;
 }
@@ -17,18 +16,31 @@
 }
 
 .arrival-clock button:hover, .arrival-details button:hover { border-color: #73d3d0; }
-.arrival-clock__toggle { min-height: 34px; }
+.arrival-clock .arrival-clock__toggle {
+  height: 100%;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  white-space: nowrap;
+}
+.arrival-clock__toggle:hover, .arrival-clock__toggle[aria-expanded="true"] { background: rgba(115, 211, 208, .12); }
+.arrival-clock__toggle:focus-visible { outline: 2px solid #73d3d0; outline-offset: -2px; }
 .arrival-clock__panel, .arrival-details {
   border: 1px solid rgba(115, 211, 208, .5);
   background: rgba(5, 19, 28, .97);
   box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
 }
 .arrival-clock__panel {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 20;
   width: min(320px, calc(100vw - 90px));
   max-height: min(420px, 60vh);
   overflow: auto;
   padding: 10px;
-  margin-bottom: 5px;
+  margin: 0;
 }
 .arrival-clock__panel header, .arrival-details header {
   display: flex;
@@ -50,7 +62,7 @@
 .arrival-clock__live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .arrival-details {
-  position: absolute;
+  position: fixed;
   left: 50%;
   top: 50%;
   z-index: 21;

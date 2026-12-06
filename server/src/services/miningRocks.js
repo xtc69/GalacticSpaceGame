@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import { awardExperience } from "./experience.js";
+import { miningCycleMicroseconds } from "./miningCycle.js";
 
 const RESPAWN_SECONDS = {
   Titanium: 30,
@@ -95,7 +96,10 @@ export async function mineSelectedRocks(connection, gameTime) {
     const changedExperiencePlayers = [];
     const [miningRows] = await connection.execute(
       `SELECT pm.planet_id, pm.player_id, pm.last_cycle_at, r.id AS rock_id, r.resource,
-              FLOOR(TIMESTAMPDIFF(MICROSECOND, pm.last_cycle_at, ?) / 10000000) AS completed_cycles,
+              TIMESTAMPDIFF(MICROSECOND, pm.last_cycle_at, ?) AS elapsed_microseconds,
+              (SELECT d.weapon_level FROM ships ws
+               LEFT JOIN ship_designs d ON d.id = ws.design_id
+               WHERE ws.id = t.ship_id) AS weapon_level,
               EXISTS (
                 SELECT 1 FROM ships s
                 WHERE s.id = t.ship_id AND s.player_id = pm.player_id
@@ -111,7 +115,8 @@ export async function mineSelectedRocks(connection, gameTime) {
       [gameTime, gameTime],
     );
     for (const mining of miningRows) {
-      const cycles = Math.max(0, Math.floor(Number(mining.completed_cycles)));
+      const cycleMicroseconds = miningCycleMicroseconds({ weaponLevel: mining.weapon_level ?? 1, resource: mining.resource });
+      const cycles = Math.max(0, Math.floor(Number(mining.elapsed_microseconds) / cycleMicroseconds));
       if (!Number(mining.cutter_present)) {
         await connection.execute(
           "UPDATE planet_mining SET last_cycle_at = ? WHERE planet_id = ? AND player_id = ?",
@@ -143,15 +148,19 @@ export async function mineSelectedRocks(connection, gameTime) {
         await connection.execute(
           `UPDATE planet_rocks
            SET ore_remaining = ore_remaining - ?,
-               respawn_at = IF(?, TIMESTAMPADD(SECOND, ?, TIMESTAMPADD(SECOND, ?, ?)), NULL)
+               respawn_at = IF(?, TIMESTAMPADD(SECOND, ?, TIMESTAMPADD(MICROSECOND, ?, ?)), NULL)
            WHERE id = ?`,
           [produced, exhausted ? 1 : 0, exhausted ? getRespawnSeconds(mining.resource) : 0,
-            produced * 10, mining.last_cycle_at, mining.rock_id],
+            produced * cycleMicroseconds, mining.last_cycle_at, mining.rock_id],
         );
         await connection.execute(
           `INSERT INTO player_resources (player_id, resource, amount)
            VALUES (?, ?, ?)
            ON DUPLICATE KEY UPDATE amount = amount + VALUES(amount)`,
+          [mining.player_id, mining.resource, produced],
+        );
+        await connection.execute(
+          "INSERT INTO economy_events (player_id, resource_type, amount, event_type) VALUES (?, ?, ?, 'mined')",
           [mining.player_id, mining.resource, produced],
         );
         await awardExperience(connection, mining.player_id, "mining", produced);
@@ -168,9 +177,9 @@ export async function mineSelectedRocks(connection, gameTime) {
       }
       await connection.execute(
         `UPDATE planet_mining
-         SET last_cycle_at = TIMESTAMPADD(SECOND, ?, last_cycle_at), ore_mined = ore_mined + ?
+         SET last_cycle_at = TIMESTAMPADD(MICROSECOND, ?, last_cycle_at), ore_mined = ore_mined + ?
          WHERE planet_id = ? AND player_id = ?`,
-        [cycles * 10, produced, mining.planet_id, mining.player_id],
+        [cycles * cycleMicroseconds, produced, mining.planet_id, mining.player_id],
       );
     }
     return { changedMiningPlayers, changedExperiencePlayers };
